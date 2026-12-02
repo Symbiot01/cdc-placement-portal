@@ -7,6 +7,7 @@ export const REMEMBER_SECRETS_STORAGE_KEY = "erp_cdc_remember_secrets_v1";
 export const LEGACY_LOGIN_STORAGE_KEY = "erp_cdc_login_fields_v1";
 export const READ_NOTICES_STORAGE_KEY = "erp_cdc_read_notice_ids_v1";
 export const APPLIED_CV_STORAGE_KEY = "erp_cdc_applied_cv_map_v1";
+export const SWITCHED_FROM_STORAGE_KEY = "erp_cdc_switched_from_map_v1";
 export const DATA_CONSENT_STORAGE_KEY = "erp_cdc_server_data_consent_v1";
 export const GMAIL_OTP_ACCOUNT_KEY = "erp_cdc_gmail_otp_account_v1";
 export const AI_CACHE_STORAGE_KEY = "erp_cdc_ai_cache_v1";
@@ -250,6 +251,52 @@ export function loadAppliedCvMap(): Record<string, CvNumber> {
 
 export function saveAppliedCvMap(map: Record<string, CvNumber>): void {
   localStorage.setItem(APPLIED_CV_STORAGE_KEY, JSON.stringify(map));
+}
+
+const FORBIDDEN_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_SWITCHED_FROM_KEY_LENGTH = 100;
+
+function sanitizeSwitchedFromMap(raw: unknown): Record<string, CvNumber> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) {
+    return {};
+  }
+  const clean: Record<string, CvNumber> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      typeof key === "string" &&
+      key.trim().length > 0 &&
+      key.length <= MAX_SWITCHED_FROM_KEY_LENGTH &&
+      !FORBIDDEN_MAP_KEYS.has(key) &&
+      (value === 1 || value === 2 || value === 3)
+    ) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
+export function loadSwitchedFromMap(): Record<string, CvNumber> {
+  try {
+    const raw = localStorage.getItem(SWITCHED_FROM_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizeSwitchedFromMap(parsed);
+  } catch {
+    return {};
+  }
+}
+
+export function saveSwitchedFromMap(map: Record<string, CvNumber>): void {
+  try {
+    const sanitized = sanitizeSwitchedFromMap(map);
+    localStorage.setItem(SWITCHED_FROM_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {
+    /* ignore storage quota or unavailable storage errors */
+  }
 }
 
 export function loadServerDataConsent(): boolean | null {

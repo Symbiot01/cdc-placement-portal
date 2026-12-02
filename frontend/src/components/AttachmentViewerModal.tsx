@@ -16,7 +16,7 @@ import {
   ResolvedErpAttachment,
 } from "../lib/erpBridge";
 
-interface AttachmentViewerModalProps {
+export interface AttachmentViewerModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   request: ErpAttachmentRequest | null;
@@ -205,11 +205,37 @@ export const AttachmentViewerModal: React.FC<AttachmentViewerModalProps> = ({
             )}
 
             {!loading && !error && resolved && objectUrl && resolved.previewKind === "pdf" && (
-              <iframe
-                title={request?.title || "PDF Attachment"}
-                src={objectUrl}
-                className="h-full w-full border-0 bg-slate-800"
-              />
+              <div className="flex h-full w-full flex-col">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-700 bg-slate-900/95 px-3 py-1.5 text-[11px] text-slate-200">
+                  <span className="text-slate-300">
+                    PDF preview blank on mobile or embedded browser?
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={objectUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:border-slate-400 hover:bg-slate-700"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Open in New Tab
+                    </a>
+                    <a
+                      href={objectUrl}
+                      download={resolved.filename}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-blue-500"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download
+                    </a>
+                  </div>
+                </div>
+                <iframe
+                  title={request?.title || "PDF Attachment"}
+                  src={objectUrl}
+                  className="min-h-0 w-full flex-1 border-0 bg-slate-800"
+                />
+              </div>
             )}
 
             {!loading && !error && resolved && objectUrl && resolved.previewKind === "image" && (

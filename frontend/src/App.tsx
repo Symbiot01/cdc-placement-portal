@@ -42,6 +42,8 @@ import {
   saveLoginProfile,
   saveReadNoticeIds,
   saveServerDataConsent,
+  loadSwitchedFromMap,
+  saveSwitchedFromMap,
 } from "./lib/storage";
 import {
   ClassifiedErpError,
@@ -51,6 +53,7 @@ import {
   explainErpFailure,
 } from "./lib/erpSessionGuard";
 import { Header } from "./components/Header";
+import { AuthOnboardingCard } from "./components/AuthOnboardingCard";
 import { ExtensionStatusBanner } from "./components/ExtensionStatusBanner";
 import { SessionRecoveryBanner } from "./components/SessionRecoveryBanner";
 import { OtpStrip } from "./components/OtpStrip";
@@ -60,6 +63,10 @@ import { RolesSheet } from "./components/RolesSheet";
 import { NoticesSheet } from "./components/NoticesSheet";
 import { JdModal } from "./components/JdModal";
 import { AttachmentViewerModal } from "./components/AttachmentViewerModal";
+import {
+  SmartApplyDecision,
+  SmartApplyReviewModal,
+} from "./components/SmartApplyReviewModal";
 
 export const App: React.FC = () => {
   const [profile, setProfile] = useState<LoginProfile>(() => loadLoginProfile());
@@ -113,6 +120,28 @@ export const App: React.FC = () => {
   const [appliedCvMap, setAppliedCvMap] = useState<Record<string, CvNumber>>(() =>
     loadAppliedCvMap()
   );
+  const [switchedFromMap, setSwitchedFromMap] = useState<Record<string, CvNumber>>(() =>
+    loadSwitchedFromMap()
+  );
+  const switchedFromMapRef = useRef<Record<string, CvNumber>>(switchedFromMap);
+  useEffect(() => {
+    switchedFromMapRef.current = switchedFromMap;
+  }, [switchedFromMap]);
+
+  const [pendingRoleKeys, setPendingRoleKeys] = useState<Set<string>>(() => new Set());
+  const pendingRoleKeysRef = useRef<Set<string>>(new Set());
+  const setRolePending = useCallback((key: string, pending: boolean) => {
+    const next = new Set(pendingRoleKeysRef.current);
+    if (pending) next.add(key);
+    else next.delete(key);
+    pendingRoleKeysRef.current = next;
+    setPendingRoleKeys(next);
+  }, []);
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [smartReviewOpen, setSmartReviewOpen] = useState(false);
+  const [smartReviewRoles, setSmartReviewRoles] = useState<CompanyRole[]>([]);
+  const [smartSubmitting, setSmartSubmitting] = useState(false);
 
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [consentModalOpen, setConsentModalOpen] = useState(false);
@@ -365,11 +394,21 @@ export const App: React.FC = () => {
   }, [mergeServerAiPayload]);
 
   const mergeAppliedCvs = useCallback(
-    (rows: CompanyRole[], cvMap: Record<string, CvNumber>): CompanyRole[] => {
-      return rows.map((r) => ({
-        ...r,
-        applied_cv: r.applied ? r.applied_cv || cvMap[r.key] || null : null,
-      }));
+    (
+      rows: CompanyRole[],
+      cvMap: Record<string, CvNumber>,
+      switchedMap: Record<string, CvNumber> = switchedFromMapRef.current
+    ): CompanyRole[] => {
+      return rows.map((r) => {
+        const curCv = r.applied ? r.applied_cv || cvMap[r.key] || null : null;
+        const savedPrev = switchedMap[r.key] ?? null;
+        const validPrev = r.applied && savedPrev && savedPrev !== curCv ? savedPrev : null;
+        return {
+          ...r,
+          applied_cv: curCv,
+          switched_from: r.applied ? r.switched_from ?? validPrev : null,
+        };
+      });
     },
     []
   );
@@ -505,6 +544,7 @@ export const App: React.FC = () => {
         setSuggestedOtp("");
         setCompanies(merged);
         setNotices(resumed.notices);
+        setLastSyncedAt(Date.now());
         toast.success(`Resumed active CDC session as ${resumed.rollno}. Loaded ${merged.length} roles.`);
         hydrateAppliedCvNumbersInBackground(merged, appliedCvMap);
         syncToBackendIfConsented(merged, resumed.notices, serverConsent);
@@ -535,6 +575,8 @@ export const App: React.FC = () => {
       setNotices([]);
       setSelectedKeys(new Set());
       setSuggestedOtp("");
+      setLastSyncedAt(null);
+      setSmartReviewOpen(false);
     }
     return failure;
   }, []);
@@ -644,6 +686,7 @@ export const App: React.FC = () => {
       lastOtpAttemptRef.current = null;
       setCompanies(merged);
       setNotices(res.notices);
+      setLastSyncedAt(Date.now());
       toast.success(`Logged into CDC as ${res.rollno}. Loaded ${merged.length} roles.`);
       hydrateAppliedCvNumbersInBackground(merged, appliedCvMap);
       syncToBackendIfConsented(merged, res.notices, serverConsent);
@@ -696,6 +739,7 @@ export const App: React.FC = () => {
           setCompanies(merged);
           setNotices(resumed.notices);
           setErpFailure(null);
+          setLastSyncedAt(Date.now());
           toast.success(
             `Already signed in as ${resumed.rollno}. Loaded ${merged.length} roles — no OTP needed.`
           );
@@ -839,6 +883,7 @@ export const App: React.FC = () => {
       setCompanies(merged);
       setNotices(freshNotices);
       setErpFailure(null);
+      setLastSyncedAt(Date.now());
       toast.success("Synced live placement data from ERP.");
       hydrateAppliedCvNumbersInBackground(merged, appliedCvMap);
       syncToBackendIfConsented(merged, freshNotices, serverConsent);
@@ -862,14 +907,20 @@ export const App: React.FC = () => {
     setNotices([]);
     setSelectedKeys(new Set());
     setErpFailure(null);
+    setLastSyncedAt(null);
+    setSmartReviewOpen(false);
     toast.success("Logged out of ERP.");
   };
 
-  const handleApplyRole = (
+  const handleApplyRole = async (
     role: CompanyRole,
     cv: CvNumber,
-    prevCvOnSwitch: CvNumber | null = null
-  ) => {
+    prevCvOnSwitch: CvNumber | null = null,
+    opts?: { silent?: boolean }
+  ): Promise<boolean> => {
+    if (pendingRoleKeysRef.current.has(role.key)) return false;
+    setRolePending(role.key, true);
+
     // Optimistic UI update
     const nextMap = { ...appliedCvMap, [role.key]: cv };
     setAppliedCvMap(nextMap);
@@ -892,22 +943,28 @@ export const App: React.FC = () => {
           : r
       )
     );
-    toast.message(`Submitting CV${cv} for ${role.company}…`);
+    if (!opts?.silent) {
+      toast.message(`Submitting CV${cv} for ${role.company}…`);
+    }
 
-    erpClient
-      .applyRole(role.com_id, role.jnf_id, cv, role.yop)
-      .then((res) => {
-        if (!res.verified) {
-          throw new Error("ERP did not confirm the application");
-        }
+    try {
+      const res = await erpClient.applyRole(role.com_id, role.jnf_id, cv, role.yop);
+      if (!res.verified) {
+        throw new Error("ERP did not confirm the application");
+      }
+      if (!opts?.silent) {
         toast.success(`Applied to ${role.company} (${role.role}) with CV${res.applied_cv || cv}.`);
-      })
-      .catch((err: unknown) => {
-        const failure = reportErpFailure(err);
-        // A dead session means the optimistic UI is now a lie — reload truth.
-        toast.error(`Apply failed on ${role.company}: ${failure.detail}`);
-        void handleRefresh();
-      });
+      }
+      return true;
+    } catch (err: unknown) {
+      const failure = reportErpFailure(err);
+      // A dead session means the optimistic UI is now a lie — reload truth.
+      toast.error(`Apply failed on ${role.company}: ${failure.detail}`);
+      void handleRefresh();
+      return false;
+    } finally {
+      setRolePending(role.key, false);
+    }
   };
 
   const handleSwitchCv = (
@@ -915,6 +972,9 @@ export const App: React.FC = () => {
     newCv: CvNumber,
     prevCv: CvNumber | null
   ) => {
+    if (pendingRoleKeysRef.current.has(role.key)) return;
+    setRolePending(role.key, true);
+
     setCompanies((prev) =>
       prev.map((r) =>
         r.key === role.key
@@ -943,6 +1003,16 @@ export const App: React.FC = () => {
         const nextMap = { ...appliedCvMap, [role.key]: newCv };
         setAppliedCvMap(nextMap);
         saveAppliedCvMap(nextMap);
+
+        const nextSwitched = { ...switchedFromMapRef.current };
+        if (prevCv && prevCv !== newCv) {
+          nextSwitched[role.key] = prevCv;
+        } else {
+          delete nextSwitched[role.key];
+        }
+        setSwitchedFromMap(nextSwitched);
+        saveSwitchedFromMap(nextSwitched);
+
         toast.success(
           prevCv
             ? `Switched ${role.company} to CV${newCv}. Click Undo to revert.`
@@ -952,11 +1022,16 @@ export const App: React.FC = () => {
         const failure = reportErpFailure(err);
         toast.error(`Switch failed on ${role.company}: ${failure.detail}`);
         void handleRefresh();
+      } finally {
+        setRolePending(role.key, false);
       }
     })();
   };
 
   const handleCancelRole = (role: CompanyRole) => {
+    if (pendingRoleKeysRef.current.has(role.key)) return;
+    setRolePending(role.key, true);
+
     setCompanies((prev) =>
       prev.map((r) =>
         r.key === role.key
@@ -976,16 +1051,25 @@ export const App: React.FC = () => {
         delete nextMap[role.key];
         setAppliedCvMap(nextMap);
         saveAppliedCvMap(nextMap);
+
+        const nextSwitched = { ...switchedFromMapRef.current };
+        delete nextSwitched[role.key];
+        setSwitchedFromMap(nextSwitched);
+        saveSwitchedFromMap(nextSwitched);
+
         toast.success(`Cancelled application for ${role.company}.`);
       })
       .catch((err: unknown) => {
         const failure = reportErpFailure(err);
         toast.error(`Cancel failed on ${role.company}: ${failure.detail}`);
         void handleRefresh();
+      })
+      .finally(() => {
+        setRolePending(role.key, false);
       });
   };
 
-  const executeSmartApply = async () => {
+  const handleOpenSmartApplyReview = async () => {
     const selectedRoles = companies.filter((r) => selectedKeys.has(r.key) && r.is_open && !r.applied);
     if (selectedRoles.length === 0) {
       toast.error("Select at least one open role first.");
@@ -1059,12 +1143,8 @@ export const App: React.FC = () => {
         }
       }
 
-      for (const role of selectedRoles) {
-        const rec = currentRecs[role.key];
-        if (rec && (rec.cv === 1 || rec.cv === 2 || rec.cv === 3)) {
-          handleApplyRole(role, rec.cv);
-        }
-      }
+      setSmartReviewRoles(selectedRoles);
+      setSmartReviewOpen(true);
     } catch (err: any) {
       toast.error(`Smart AI match failed: ${err?.message || String(err)}`);
     } finally {
@@ -1072,13 +1152,35 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleConfirmSmartApply = async (decisions: SmartApplyDecision[]) => {
+    if (decisions.length === 0 || smartSubmitting) return;
+    setSmartSubmitting(true);
+    let succeeded = 0;
+    try {
+      for (const decision of decisions) {
+        const ok = await handleApplyRole(decision.role, decision.cv, null, { silent: true });
+        if (ok) succeeded += 1;
+      }
+      setSmartReviewOpen(false);
+      if (succeeded === decisions.length) {
+        toast.success(`Submitted ${succeeded} application${succeeded > 1 ? "s" : ""} to ERP.`);
+      } else if (succeeded > 0) {
+        toast.message(`Submitted ${succeeded} of ${decisions.length} applications.`);
+      }
+    } finally {
+      setSmartSubmitting(false);
+    }
+  };
+
   const handleSmartApplySelected = () => {
     if (serverConsent !== true) {
-      setPendingConsentAction(() => executeSmartApply);
+      setPendingConsentAction(() => () => {
+        void handleOpenSmartApplyReview();
+      });
       setConsentModalOpen(true);
       return;
     }
-    executeSmartApply();
+    void handleOpenSmartApplyReview();
   };
 
   const handleOpenJd = async (role: CompanyRole) => {
@@ -1158,6 +1260,7 @@ export const App: React.FC = () => {
     aiWarmingUp,
     cvDiffs: serverConsent ? aiCache.cv_diffs : null,
     recommendations: serverConsent ? aiCache.recommendations : {},
+    pendingRoleKeys,
     onToggleKey: (key: string, checked: boolean) => {
       setSelectedKeys((prev) => {
         const next = new Set(prev);
@@ -1176,7 +1279,9 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    onApplyRole: (r: CompanyRole, cv: CvNumber) => handleApplyRole(r, cv),
+    onApplyRole: (r: CompanyRole, cv: CvNumber) => {
+      void handleApplyRole(r, cv);
+    },
     onSwitchCv: handleSwitchCv,
     onCancelRole: handleCancelRole,
     onSmartApplySelected: handleSmartApplySelected,
@@ -1209,6 +1314,15 @@ export const App: React.FC = () => {
         return next;
       });
     },
+    onMarkUnread: (id: string) => {
+      setReadNoticeIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        saveReadNoticeIds(next);
+        return next;
+      });
+    },
     onMarkAllRead: () => {
       const next = new Set(readNoticeIds);
       notices.forEach((n) => next.add(String(n.id)));
@@ -1216,7 +1330,13 @@ export const App: React.FC = () => {
       saveReadNoticeIds(next);
     },
     onOpenAttachment: handleOpenAttachment,
+    onOpenRole: (role: CompanyRole) => {
+      void handleOpenJd(role);
+    },
   };
+
+  const gmailAutoReady =
+    gmailAccount.enabled && Boolean(gmailAccount.email) && Boolean(getGmailClientId());
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
@@ -1227,6 +1347,7 @@ export const App: React.FC = () => {
         hasSavedLogin={hasUsableLoginProfile(profile)}
         serverConsent={serverConsent}
         isRefreshing={isRefreshing}
+        lastSyncedAt={lastSyncedAt}
         cvDiffs={serverConsent ? aiCache.cv_diffs : null}
         onOpenCv={(cv) => {
           handleOpenAttachment({
@@ -1295,12 +1416,29 @@ export const App: React.FC = () => {
       />
 
       <main className="mx-auto w-full max-w-[1680px] px-2.5 py-2.5 sm:px-3.5">
-        {isLaptopUp ? (
+        {stage !== "authenticated" ? (
+          <AuthOnboardingCard
+            stage={stage}
+            bridge={bridge}
+            resumingSession={resumingSession}
+            hasSavedLogin={hasUsableLoginProfile(profile)}
+            rollno={profile.rollno}
+            gmailAutoReady={gmailAutoReady}
+            gmailEmail={gmailAccount.email}
+            sendingOtp={sendingOtp}
+            verifyingOtp={verifyingOtp}
+            readingGmailOtp={readingGmailOtp}
+            onSetupLogin={() => setLoginModalOpen(true)}
+            onSignIn={(opts) => {
+              void handleSendOtp(opts);
+            }}
+          />
+        ) : isLaptopUp ? (
           <div className="grid grid-cols-2 items-start gap-3">
-            <div className="min-w-0">
+            <div className="min-w-0 lg:max-h-[calc(100vh-7.5rem)] lg:overflow-y-auto">
               <RolesSheet {...rolesSheetProps} />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 lg:max-h-[calc(100vh-7.5rem)] lg:overflow-y-auto">
               <NoticesSheet {...noticesSheetProps} />
             </div>
           </div>
@@ -1397,6 +1535,7 @@ export const App: React.FC = () => {
         role={activeJdRole}
         details={activeJdDetails}
         loading={jdLoading}
+        pending={Boolean(activeJdRole && pendingRoleKeys.has(activeJdRole.key))}
         recommendation={
           serverConsent && activeJdRole
             ? aiCache.recommendations[activeJdRole.key] || null
@@ -1404,8 +1543,24 @@ export const App: React.FC = () => {
         }
         recommendationLoading={jdRecLoading}
         cvDiffs={serverConsent ? aiCache.cv_diffs : null}
-        onApplyRole={(r, cv) => handleApplyRole(r, cv)}
+        onApplyRole={(r, cv) => {
+          void handleApplyRole(r, cv);
+        }}
         onOpenAttachment={handleOpenAttachment}
+      />
+
+      <SmartApplyReviewModal
+        open={smartReviewOpen}
+        onOpenChange={(nextOpen) => {
+          if (!smartSubmitting) setSmartReviewOpen(nextOpen);
+        }}
+        roles={smartReviewRoles}
+        recommendations={serverConsent ? aiCache.recommendations : {}}
+        cvDiffs={serverConsent ? aiCache.cv_diffs : null}
+        submitting={smartSubmitting}
+        onConfirm={(decisions) => {
+          void handleConfirmSmartApply(decisions);
+        }}
       />
 
       <AttachmentViewerModal

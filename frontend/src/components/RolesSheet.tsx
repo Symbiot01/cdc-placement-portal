@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
+  AlertTriangle,
   ArrowUpDown,
   Building2,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
+  Loader2,
   Presentation,
   Search,
   Sparkles,
@@ -24,7 +28,7 @@ import type { CvDiffSummary, RoleMatchRecommendation } from "../lib/matcherApi";
 
 type OpenSortMode = "deadline" | "ctc_desc" | "company";
 
-interface RolesSheetProps {
+export interface RolesSheetProps {
   companies: CompanyRole[];
   notices: PlacementNotice[];
   selectedKeys: Set<string>;
@@ -32,6 +36,7 @@ interface RolesSheetProps {
   aiWarmingUp?: boolean;
   cvDiffs?: CvDiffSummary | null;
   recommendations: Record<string, RoleMatchRecommendation>;
+  pendingRoleKeys?: ReadonlySet<string>;
   onToggleKey: (key: string, checked: boolean) => void;
   onToggleAllOpen: (keys: string[], checked: boolean) => void;
   onApplyRole: (role: CompanyRole, cv: CvNumber) => void;
@@ -72,6 +77,7 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
   aiWarmingUp,
   cvDiffs,
   recommendations,
+  pendingRoleKeys,
   onToggleKey,
   onToggleAllOpen,
   onApplyRole,
@@ -85,17 +91,32 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
   const [search, setSearch] = useState("");
   const [sortMode, setSortMode] = useState<OpenSortMode>("deadline");
   const [onlyDocs, setOnlyDocs] = useState(false);
+  const [onlyUrgent, setOnlyUrgent] = useState(false);
   const [closedExpanded, setClosedExpanded] = useState(false);
+  const [expandedAiKeys, setExpandedAiKeys] = useState<Set<string>>(() => new Set());
+  const [pendingWithdrawRole, setPendingWithdrawRole] = useState<CompanyRole | null>(null);
 
   const getCvFocus = (cv: CvNumber): string => {
     if (!cvDiffs) return "";
     return cv === 1 ? cvDiffs.cv1 : cv === 2 ? cvDiffs.cv2 : cvDiffs.cv3;
   };
 
+  const toggleAiExpand = (key: string) => {
+    setExpandedAiKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return companies.filter((r) => {
       if (onlyDocs && !r.has_jnf_doc && !r.has_com_doc && !r.has_ppt_doc) {
+        return false;
+      }
+      if (onlyUrgent && r.urgency !== "critical" && r.urgency !== "soon") {
         return false;
       }
       if (!q) return true;
@@ -106,7 +127,7 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
         r.currency.toLowerCase().includes(q)
       );
     });
-  }, [companies, search, onlyDocs]);
+  }, [companies, search, onlyDocs, onlyUrgent]);
 
   const { unapplied_open: rawOpen, applied, unapplied_closed } = useMemo(
     () => categorizeCompanies(filtered),
@@ -147,6 +168,10 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
   const allOpenSelected = openKeys.length > 0 && selectedOpenCount === openKeys.length;
   const docsCount = useMemo(
     () => companies.filter((r) => r.has_jnf_doc || r.has_com_doc || r.has_ppt_doc).length,
+    [companies]
+  );
+  const urgentCount = useMemo(
+    () => companies.filter((r) => r.urgency === "critical" || r.urgency === "soon").length,
     [companies]
   );
 
@@ -242,8 +267,52 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
     );
   };
 
+  const renderAiRecommendation = (r: CompanyRole, rec: RoleMatchRecommendation) => {
+    const isExpanded = expandedAiKeys.has(r.key);
+    const fitPct = Math.round(rec.confidence * 100);
+    return (
+      <div className="mt-1">
+        <button
+          type="button"
+          onClick={() => toggleAiExpand(r.key)}
+          aria-expanded={isExpanded}
+          className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-left text-[10px] font-semibold text-violet-800 transition hover:bg-violet-50"
+          title={isExpanded ? "Collapse AI explanation" : "Click to view full AI explanation"}
+        >
+          <span className="shrink-0 rounded bg-violet-100 px-1 py-0.2 font-extrabold text-violet-900">
+            AI → CV{rec.cv}
+          </span>
+          <span className="shrink-0 text-[9.5px] font-bold text-violet-600">{fitPct}%</span>
+          {!isExpanded && rec.reason && (
+            <span className="line-clamp-1 font-normal text-slate-600">{rec.reason}</span>
+          )}
+          {isExpanded ? (
+            <ChevronDown className="h-3 w-3 shrink-0 text-violet-600" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0 text-violet-600" />
+          )}
+        </button>
+
+        {isExpanded && (
+          <div className="mt-1 rounded-md border border-violet-200 bg-violet-50/80 p-2 text-[11px] leading-snug text-slate-700">
+            <div className="font-bold text-violet-950">
+              Why CV{rec.cv} ({fitPct}% fit)
+            </div>
+            <div className="mt-0.5 whitespace-pre-wrap text-slate-700">
+              {rec.reason || "Recommended based on your resume profile and role JD."}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const isWithdrawPending = pendingWithdrawRole
+    ? Boolean(pendingRoleKeys?.has(pendingWithdrawRole.key))
+    : false;
+
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
+    <div className="overflow-clip rounded-lg border border-slate-200 bg-white shadow-xs">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <div className="relative min-w-[180px] flex-1">
@@ -267,10 +336,26 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
           )}
         </div>
 
+        <button
+          type="button"
+          onClick={() => setOnlyUrgent((v) => !v)}
+          aria-pressed={onlyUrgent}
+          className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold transition ${
+            onlyUrgent
+              ? "border-red-600 bg-red-600 text-white"
+              : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+          }`}
+          title="Show only roles whose application deadline closes within 24 hours"
+        >
+          <Clock className="h-3 w-3" />
+          Closing &lt; 24h{urgentCount > 0 ? ` (${urgentCount})` : ""}
+        </button>
+
         {docsCount > 0 && (
           <button
             type="button"
             onClick={() => setOnlyDocs((v) => !v)}
+            aria-pressed={onlyDocs}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold transition ${
               onlyDocs
                 ? "border-indigo-600 bg-indigo-600 text-white"
@@ -316,114 +401,222 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
       </div>
 
       {/* Section 1: Open & Not Applied */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-blue-50/70 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-blue-900 uppercase">
+      <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-blue-50/95 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-blue-900 uppercase backdrop-blur-[2px]">
         <span>Open — Not Applied ({unapplied_open.length})</span>
-        <span className="text-[10px] font-medium normal-case text-slate-500">
+        <span className="hidden text-[10px] font-medium normal-case text-slate-500 sm:inline">
           Click role for JD & CTC breakup · PDF chips preview attachments
         </span>
       </div>
 
       {unapplied_open.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
-                <th className="w-8 px-2.5 py-1.5">
-                  <input
-                    type="checkbox"
-                    checked={allOpenSelected}
-                    onChange={(e) => onToggleAllOpen(openKeys, e.target.checked)}
-                    className="h-3.5 w-3.5 cursor-pointer accent-blue-700"
-                    title="Select all open roles"
-                  />
-                </th>
-                <th className="px-2 py-1.5">Company & Docs</th>
-                <th className="px-2 py-1.5">Role</th>
-                <th className="px-2 py-1.5">CTC</th>
-                <th className="px-2 py-1.5">Deadline</th>
-                <th className="px-2.5 py-1.5 text-right">Apply CV</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {unapplied_open.map((r) => {
-                const rec = recommendations[r.key];
-                const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
-                return (
-                  <tr
-                    key={r.key}
-                    className={`transition-colors hover:bg-blue-50/40 ${
-                      r.urgency === "critical" ? "bg-red-50/30" : ""
-                    }`}
-                  >
-                    <td className="px-2.5 py-2 align-top">
-                      <input
-                        type="checkbox"
-                        checked={selectedKeys.has(r.key)}
-                        onChange={(e) => onToggleKey(r.key, e.target.checked)}
-                        className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-blue-700"
-                      />
-                    </td>
-                    <td className="max-w-[200px] px-2 py-2 align-top">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="font-semibold text-slate-900">{r.company}</span>
-                        {noticeHits > 0 && onFilterNoticesByCompany && (
-                          <button
-                            type="button"
-                            onClick={() => onFilterNoticesByCompany(r.company)}
-                            className="cursor-pointer rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-900 hover:bg-amber-200"
-                            title={`${noticeHits} placement notice(s) mention ${r.company} — click to filter Notices`}
-                          >
-                            {noticeHits} notice{noticeHits > 1 ? "s" : ""}
-                          </button>
+        <>
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                  <th className="w-8 px-2.5 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={allOpenSelected}
+                      onChange={(e) => onToggleAllOpen(openKeys, e.target.checked)}
+                      className="h-3.5 w-3.5 cursor-pointer accent-blue-700"
+                      title="Select all open roles"
+                    />
+                  </th>
+                  <th className="px-2 py-1.5">Company & Docs</th>
+                  <th className="px-2 py-1.5">Role</th>
+                  <th className="px-2 py-1.5">CTC</th>
+                  <th className="px-2 py-1.5">Deadline</th>
+                  <th className="px-2.5 py-1.5 text-right">Apply CV</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {unapplied_open.map((r) => {
+                  const rec = recommendations[r.key];
+                  const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
+                  const isPending = Boolean(pendingRoleKeys?.has(r.key));
+                  return (
+                    <tr
+                      key={r.key}
+                      className={`transition-colors hover:bg-blue-50/40 ${
+                        r.urgency === "critical" ? "bg-red-50/30" : ""
+                      }`}
+                    >
+                      <td className="px-2.5 py-2 align-top">
+                        <input
+                          type="checkbox"
+                          checked={selectedKeys.has(r.key)}
+                          disabled={isPending}
+                          onChange={(e) => onToggleKey(r.key, e.target.checked)}
+                          className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                      </td>
+                      <td className="max-w-[200px] px-2 py-2 align-top">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-semibold text-slate-900">{r.company}</span>
+                          {noticeHits > 0 && onFilterNoticesByCompany && (
+                            <button
+                              type="button"
+                              onClick={() => onFilterNoticesByCompany(r.company)}
+                              className="cursor-pointer rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-900 hover:bg-amber-200"
+                              title={`${noticeHits} placement notice(s) mention ${r.company} — click to filter Notices`}
+                            >
+                              {noticeHits} notice{noticeHits > 1 ? "s" : ""}
+                            </button>
+                          )}
+                        </div>
+                        {renderDocChips(r)}
+                      </td>
+                      <td className="max-w-[260px] px-2 py-2 align-top">
+                        <button
+                          type="button"
+                          onClick={() => onOpenJd(r)}
+                          className="cursor-pointer text-left font-medium text-blue-700 hover:underline"
+                        >
+                          {r.role}
+                        </button>
+                        {rec && renderAiRecommendation(r, rec)}
+                      </td>
+                      <td className="px-2 py-2 align-top">{renderCtcCell(r)}</td>
+                      <td className="px-2 py-2 align-top whitespace-nowrap">
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass[r.urgency]}`}
+                          title={r.deadline}
+                        >
+                          {r.deadline_badge}
+                        </span>
+                        {r.deadline && (
+                          <div className="mt-0.5 text-[9.5px] text-slate-400">
+                            {r.deadline.replace(/^\d{2}-([A-Za-z]{3})-\d{4}\s+/, "$1 ")}
+                          </div>
                         )}
+                      </td>
+                      <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
+                        <div className="inline-flex flex-col items-end gap-1">
+                          <div className="inline-flex items-center gap-1">
+                            {([1, 2, 3] as CvNumber[]).map((cv) => {
+                              const isRec = rec?.cv === cv;
+                              const cvFocus = getCvFocus(cv);
+                              const tip = isRec
+                                ? `AI Recommended CV${cv}: ${rec.reason}${cvFocus ? ` | Profile: ${cvFocus}` : ""}`
+                                : cvFocus
+                                  ? `Apply with CV${cv} (${cvFocus})`
+                                  : `Apply with CV${cv}`;
+                              return (
+                                <button
+                                  key={cv}
+                                  type="button"
+                                  disabled={isPending}
+                                  onClick={() => onApplyRole(r, cv)}
+                                  className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${cvPillClass[cv]} ${
+                                    isRec ? "ring-2 ring-amber-400 ring-offset-1" : ""
+                                  }`}
+                                  title={tip}
+                                >
+                                  {isRec ? `★CV${cv}` : `CV${cv}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {isPending && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-blue-700">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              Submitting…
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Stacked Cards */}
+          <div className="divide-y divide-slate-200 md:hidden">
+            <div className="flex items-center justify-between bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={allOpenSelected}
+                  onChange={(e) => onToggleAllOpen(openKeys, e.target.checked)}
+                  className="h-3.5 w-3.5 cursor-pointer accent-blue-700"
+                />
+                <span>Select all open ({unapplied_open.length})</span>
+              </label>
+              <span className="text-[10px] text-slate-400">Tap role for JD</span>
+            </div>
+
+            {unapplied_open.map((r) => {
+              const rec = recommendations[r.key];
+              const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
+              const isPending = Boolean(pendingRoleKeys?.has(r.key));
+              return (
+                <div
+                  key={r.key}
+                  className={`p-3 ${r.urgency === "critical" ? "bg-red-50/30" : "bg-white"}`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selectedKeys.has(r.key)}
+                      disabled={isPending}
+                      onChange={(e) => onToggleKey(r.key, e.target.checked)}
+                      aria-label={`Select ${r.company} ${r.role}`}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900">{r.company}</span>
+                          {noticeHits > 0 && onFilterNoticesByCompany && (
+                            <button
+                              type="button"
+                              onClick={() => onFilterNoticesByCompany(r.company)}
+                              className="cursor-pointer rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-900 hover:bg-amber-200"
+                            >
+                              {noticeHits} notice{noticeHits > 1 ? "s" : ""}
+                            </button>
+                          )}
+                        </div>
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass[r.urgency]}`}
+                          title={r.deadline}
+                        >
+                          {r.deadline_badge}
+                        </span>
                       </div>
-                      {renderDocChips(r)}
-                    </td>
-                    <td className="max-w-[220px] px-2 py-2 align-top">
+
                       <button
                         type="button"
                         onClick={() => onOpenJd(r)}
-                        className="cursor-pointer text-left font-medium text-blue-700 hover:underline"
+                        className="mt-1 cursor-pointer text-left text-xs font-semibold text-blue-700 hover:underline"
                       >
                         {r.role}
                       </button>
-                      {rec && (
-                        <div className="group relative mt-0.5">
-                          <div className="flex items-center gap-1 text-[10px] font-semibold text-violet-700">
-                            <span className="rounded bg-violet-100 px-1 py-0.2 font-extrabold text-violet-800">
-                              AI → CV{rec.cv}
-                            </span>
-                            <span className="line-clamp-1 font-normal text-slate-600">
-                              {rec.reason}
-                            </span>
-                          </div>
-                          {rec.reason && (
-                            <div className="pointer-events-none invisible absolute top-full left-0 z-30 mt-1 w-72 rounded-md border border-slate-700 bg-slate-900 p-2 text-[11px] leading-snug text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:visible group-hover:opacity-100">
-                              <div className="font-bold text-amber-300">
-                                Why CV{rec.cv} ({Math.round(rec.confidence * 100)}% fit)
-                              </div>
-                              <div className="mt-0.5 text-slate-200">{rec.reason}</div>
-                            </div>
-                          )}
+
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                        {renderCtcCell(r)}
+                        {r.deadline && (
+                          <span className="text-[10px] text-slate-400">
+                            {r.deadline.replace(/^\d{2}-([A-Za-z]{3})-\d{4}\s+/, "$1 ")}
+                          </span>
+                        )}
+                      </div>
+
+                      {renderDocChips(r)}
+                      {rec && renderAiRecommendation(r, rec)}
+
+                      {isPending && (
+                        <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Submitting…
                         </div>
                       )}
-                    </td>
-                    <td className="px-2 py-2 align-top">{renderCtcCell(r)}</td>
-                    <td className="px-2 py-2 align-top whitespace-nowrap">
-                      <span
-                        className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass[r.urgency]}`}
-                        title={r.deadline}
-                      >
-                        {r.deadline_badge}
-                      </span>
-                      {r.deadline && (
-                        <div className="mt-0.5 text-[9.5px] text-slate-400">
-                          {r.deadline.replace(/^\d{2}-([A-Za-z]{3})-\d{4}\s+/, "$1 ")}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
+
+                      <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                         {([1, 2, 3] as CvNumber[]).map((cv) => {
                           const isRec = rec?.cv === cv;
                           const cvFocus = getCvFocus(cv);
@@ -436,8 +629,9 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
                             <button
                               key={cv}
                               type="button"
+                              disabled={isPending}
                               onClick={() => onApplyRole(r, cv)}
-                              className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-extrabold transition-colors ${cvPillClass[cv]} ${
+                              className={`w-full cursor-pointer rounded border px-2 py-1.5 text-[11px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${cvPillClass[cv]} ${
                                 isRec ? "ring-2 ring-amber-400 ring-offset-1" : ""
                               }`}
                               title={tip}
@@ -447,13 +641,13 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
                           );
                         })}
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
       ) : (
         <div className="px-3 py-4 text-center text-xs text-slate-400">
           No open unapplied roles match the current filter.
@@ -461,137 +655,261 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
       )}
 
       {/* Section 2: Applied */}
-      <div className="flex items-center justify-between border-y border-slate-200 bg-emerald-50/70 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-emerald-900 uppercase">
+      <div className="sticky top-0 z-10 flex items-center justify-between border-y border-slate-200 bg-emerald-50/95 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-emerald-900 uppercase backdrop-blur-[2px]">
         <span>Applied ({applied.length})</span>
-        <span className="text-[10px] font-medium normal-case text-slate-500">
+        <span className="hidden text-[10px] font-medium normal-case text-slate-500 sm:inline">
           Switch CV or Undo while deadline is open
         </span>
       </div>
 
       {applied.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
-                <th className="px-2.5 py-1.5">Company & Docs</th>
-                <th className="px-2 py-1.5">Role</th>
-                <th className="px-2 py-1.5">CTC</th>
-                <th className="px-2 py-1.5">Status</th>
-                <th className="px-2.5 py-1.5 text-right">Submitted / Switch</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {applied.map((r) => {
-                const curCv: CvNumber | null = r.applied_cv ?? null;
-                const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
-                return (
-                  <tr key={r.key} className="bg-emerald-50/20 hover:bg-emerald-50/40">
-                    <td className="max-w-[200px] px-2.5 py-2 align-top">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="font-semibold text-slate-900">{r.company}</span>
-                        {noticeHits > 0 && onFilterNoticesByCompany && (
-                          <button
-                            type="button"
-                            onClick={() => onFilterNoticesByCompany(r.company)}
-                            className="cursor-pointer rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-900 hover:bg-amber-200"
-                            title={`${noticeHits} notice(s) mention ${r.company} — click to filter Notices`}
-                          >
-                            {noticeHits} notice{noticeHits > 1 ? "s" : ""}
-                          </button>
-                        )}
-                      </div>
-                      {renderDocChips(r)}
-                    </td>
-                    <td className="max-w-[210px] px-2 py-2 align-top">
-                      <button
-                        type="button"
-                        onClick={() => onOpenJd(r)}
-                        className="cursor-pointer text-left font-medium text-blue-700 hover:underline"
-                      >
-                        {r.role}
-                      </button>
-                      {r.interview_status && (
-                        <div className="mt-0.5 text-[10px] font-semibold text-emerald-800">
-                          Status: {r.interview_status}
+        <>
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                  <th className="px-2.5 py-1.5">Company & Docs</th>
+                  <th className="px-2 py-1.5">Role</th>
+                  <th className="px-2 py-1.5">CTC</th>
+                  <th className="px-2 py-1.5">Status</th>
+                  <th className="px-2.5 py-1.5 text-right">Submitted / Switch</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {applied.map((r) => {
+                  const curCv: CvNumber | null = r.applied_cv ?? null;
+                  const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
+                  const isPending = Boolean(pendingRoleKeys?.has(r.key));
+                  return (
+                    <tr key={r.key} className="bg-emerald-50/20 hover:bg-emerald-50/40">
+                      <td className="max-w-[200px] px-2.5 py-2 align-top">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-semibold text-slate-900">{r.company}</span>
+                          {noticeHits > 0 && onFilterNoticesByCompany && (
+                            <button
+                              type="button"
+                              onClick={() => onFilterNoticesByCompany(r.company)}
+                              className="cursor-pointer rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-900 hover:bg-amber-200"
+                              title={`${noticeHits} notice(s) mention ${r.company} — click to filter Notices`}
+                            >
+                              {noticeHits} notice{noticeHits > 1 ? "s" : ""}
+                            </button>
+                          )}
                         </div>
+                        {renderDocChips(r)}
+                      </td>
+                      <td className="max-w-[210px] px-2 py-2 align-top">
+                        <button
+                          type="button"
+                          onClick={() => onOpenJd(r)}
+                          className="cursor-pointer text-left font-medium text-blue-700 hover:underline"
+                        >
+                          {r.role}
+                        </button>
+                        {r.interview_status && (
+                          <div className="mt-0.5 text-[10px] font-semibold text-emerald-800">
+                            Status: {r.interview_status}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2 py-2 align-top">{renderCtcCell(r)}</td>
+                      <td className="px-2 py-2 align-top whitespace-nowrap">
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass[r.urgency]}`}
+                          title={r.deadline}
+                        >
+                          {r.deadline_badge}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
+                        <div className="inline-flex flex-col items-end gap-1">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                curCv ? cvSolidBadge[curCv] : "bg-emerald-700 text-white"
+                              }`}
+                            >
+                              ✓ {curCv ? `CV${curCv}` : "Applied"}
+                            </span>
+
+                            {r.is_open && (
+                              <>
+                                {([1, 2, 3] as CvNumber[])
+                                  .filter((cv) => cv !== curCv)
+                                  .map((cv) => (
+                                    <button
+                                      key={cv}
+                                      type="button"
+                                      disabled={isPending}
+                                      onClick={() => onSwitchCv(r, cv, curCv)}
+                                      className="cursor-pointer rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-600 hover:border-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
+                                      title={`Switch to CV${cv}`}
+                                    >
+                                      →CV{cv}
+                                    </button>
+                                  ))}
+
+                                {r.switched_from && r.switched_from !== curCv && (
+                                  <button
+                                    type="button"
+                                    disabled={isPending}
+                                    onClick={() => onSwitchCv(r, r.switched_from!, null)}
+                                    className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+                                    title={`Revert back to CV${r.switched_from}`}
+                                  >
+                                    <Undo2 className="h-2.5 w-2.5" />
+                                    CV{r.switched_from}
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={isPending}
+                                  onClick={() => setPendingWithdrawRole(r)}
+                                  className="cursor-pointer rounded border border-red-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+                                  title="Withdraw application"
+                                  aria-label={`Withdraw application for ${r.company}`}
+                                >
+                                  ×
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          {isPending && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-800">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              Updating…
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Stacked Cards */}
+          <div className="divide-y divide-slate-200 md:hidden">
+            {applied.map((r) => {
+              const curCv: CvNumber | null = r.applied_cv ?? null;
+              const noticeHits = noticeCountsByRoleKey.get(r.key) || 0;
+              const isPending = Boolean(pendingRoleKeys?.has(r.key));
+              return (
+                <div key={r.key} className="bg-emerald-50/20 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900">{r.company}</span>
+                      {noticeHits > 0 && onFilterNoticesByCompany && (
+                        <button
+                          type="button"
+                          onClick={() => onFilterNoticesByCompany(r.company)}
+                          className="cursor-pointer rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-900 hover:bg-amber-200"
+                        >
+                          {noticeHits} notice{noticeHits > 1 ? "s" : ""}
+                        </button>
                       )}
-                    </td>
-                    <td className="px-2 py-2 align-top">{renderCtcCell(r)}</td>
-                    <td className="px-2 py-2 align-top whitespace-nowrap">
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                          curCv ? cvSolidBadge[curCv] : "bg-emerald-700 text-white"
+                        }`}
+                      >
+                        ✓ {curCv ? `CV${curCv}` : "Applied"}
+                      </span>
                       <span
                         className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass[r.urgency]}`}
                         title={r.deadline}
                       >
                         {r.deadline_badge}
                       </span>
-                    </td>
-                    <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
-                            curCv ? cvSolidBadge[curCv] : "bg-emerald-700 text-white"
-                          }`}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenJd(r)}
+                    className="mt-1 cursor-pointer text-left text-xs font-semibold text-blue-700 hover:underline"
+                  >
+                    {r.role}
+                  </button>
+
+                  {r.interview_status && (
+                    <div className="mt-0.5 text-[10.5px] font-semibold text-emerald-800">
+                      Status: {r.interview_status}
+                    </div>
+                  )}
+
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                    {renderCtcCell(r)}
+                  </div>
+
+                  {renderDocChips(r)}
+
+                  {isPending && (
+                    <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Updating…
+                    </div>
+                  )}
+
+                  {r.is_open && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {([1, 2, 3] as CvNumber[])
+                        .filter((cv) => cv !== curCv)
+                        .map((cv) => (
+                          <button
+                            key={cv}
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => onSwitchCv(r, cv, curCv)}
+                            className="flex-1 cursor-pointer rounded border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700 hover:border-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            →CV{cv}
+                          </button>
+                        ))}
+
+                      {r.switched_from && r.switched_from !== curCv && (
+                        <button
+                          type="button"
+                          disabled={isPending}
+                          onClick={() => onSwitchCv(r, r.switched_from!, null)}
+                          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
                         >
-                          ✓ {curCv ? `CV${curCv}` : "Applied"}
-                        </span>
+                          <Undo2 className="h-3 w-3" />
+                          Undo (CV{r.switched_from})
+                        </button>
+                      )}
 
-                        {r.is_open && (
-                          <>
-                            {([1, 2, 3] as CvNumber[])
-                              .filter((cv) => cv !== curCv)
-                              .map((cv) => (
-                                <button
-                                  key={cv}
-                                  type="button"
-                                  onClick={() => onSwitchCv(r, cv, curCv)}
-                                  className="cursor-pointer rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-600 hover:border-blue-600 hover:text-blue-700"
-                                  title={`Switch to CV${cv}`}
-                                >
-                                  →CV{cv}
-                                </button>
-                              ))}
-
-                            {r.switched_from && r.switched_from !== curCv && (
-                              <button
-                                type="button"
-                                onClick={() => onSwitchCv(r, r.switched_from!, null)}
-                                className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
-                                title={`Revert back to CV${r.switched_from}`}
-                              >
-                                <Undo2 className="h-2.5 w-2.5" />
-                                CV{r.switched_from}
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => onCancelRole(r)}
-                              className="cursor-pointer rounded border border-red-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white"
-                              title="Withdraw application"
-                            >
-                              ×
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => setPendingWithdrawRole(r)}
+                        className="flex-1 cursor-pointer rounded border border-red-200 bg-white px-2 py-1.5 text-[11px] font-bold text-red-600 hover:bg-red-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        Withdraw
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
       ) : (
         <div className="px-3 py-3 text-center text-xs text-slate-400">
           No applied roles yet.
         </div>
       )}
 
-      {/* Section 3: Closed & Not Applied (collapsible so active items stay clean) */}
+      {/* Section 3: Closed & Not Applied */}
       <button
         type="button"
         onClick={() => setClosedExpanded((v) => !v)}
-        className="flex w-full cursor-pointer items-center justify-between border-t border-slate-200 bg-slate-100 px-3 py-1.5 text-left text-[11px] font-extrabold tracking-wider text-slate-600 uppercase transition hover:bg-slate-200/70"
+        className="sticky top-0 z-10 flex w-full cursor-pointer items-center justify-between border-t border-slate-200 bg-slate-100/95 px-3 py-1.5 text-left text-[11px] font-extrabold tracking-wider text-slate-600 uppercase backdrop-blur-[2px] transition hover:bg-slate-200/70"
       >
         <span className="inline-flex items-center gap-1">
           {closedExpanded ? (
@@ -601,14 +919,15 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
           )}
           Closed — Not Applied ({unapplied_closed.length})
         </span>
-        <span className="text-[10px] font-medium normal-case text-slate-500">
+        <span className="hidden text-[10px] font-medium normal-case text-slate-500 sm:inline">
           {closedExpanded ? "Click to collapse" : "Click to inspect past roles & PDFs"}
         </span>
       </button>
 
       {closedExpanded && unapplied_closed.length > 0 && (
         <div className="max-h-80 overflow-auto border-t border-slate-200 opacity-85">
-          <table className="w-full border-collapse text-left text-xs">
+          {/* Desktop Table */}
+          <table className="hidden w-full border-collapse text-left text-xs md:table">
             <tbody className="divide-y divide-slate-100">
               {unapplied_closed.map((r) => (
                 <tr key={r.key} className="hover:bg-slate-50">
@@ -635,8 +954,105 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
               ))}
             </tbody>
           </table>
+
+          {/* Mobile Stacked Cards */}
+          <div className="divide-y divide-slate-100 md:hidden">
+            {unapplied_closed.map((r) => (
+              <div key={r.key} className="p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-medium text-slate-700">{r.company}</div>
+                  <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                    {r.deadline_badge}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenJd(r)}
+                  className="mt-1 cursor-pointer text-left text-xs text-slate-600 hover:text-blue-700 hover:underline"
+                >
+                  {r.role}
+                </button>
+                <div className="mt-1.5">{renderCtcCell(r, true)}</div>
+                {renderDocChips(r)}
+              </div>
+            ))}
+          </div>
         </div>
       )}
+
+      {/* Withdraw Confirmation Dialog */}
+      <Dialog.Root
+        open={pendingWithdrawRole !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingWithdrawRole(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px]" />
+          <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(440px,94vw)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-200 bg-red-50 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                <Dialog.Title className="text-sm font-bold text-red-950">
+                  Withdraw Application
+                </Dialog.Title>
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  className="cursor-pointer rounded p-1 text-slate-400 hover:bg-red-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {pendingWithdrawRole && (
+              <>
+                <div className="space-y-2 p-4 text-xs text-slate-700">
+                  <Dialog.Description className="font-semibold text-slate-900">
+                    Withdraw application for {pendingWithdrawRole.company} (
+                    {pendingWithdrawRole.role})?
+                  </Dialog.Description>
+                  <p className="leading-relaxed text-slate-600">
+                    This will cancel your current submission
+                    {pendingWithdrawRole.applied_cv
+                      ? ` (CV${pendingWithdrawRole.applied_cv})`
+                      : ""}{" "}
+                    on ERP. You can still re-apply with any CV before the deadline closes.
+                  </p>
+                </div>
+
+                <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <Dialog.Close asChild>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      Cancel
+                    </button>
+                  </Dialog.Close>
+                  <button
+                    type="button"
+                    disabled={isWithdrawPending}
+                    onClick={() => {
+                      if (!pendingWithdrawRole || isWithdrawPending) return;
+                      const roleToCancel = pendingWithdrawRole;
+                      setPendingWithdrawRole(null);
+                      onCancelRole(roleToCancel);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {isWithdrawPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Withdraw Application
+                  </button>
+                </div>
+              </>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 };

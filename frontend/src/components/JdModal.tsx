@@ -23,12 +23,13 @@ import {
 import type { ErpAttachmentRequest } from "../lib/erpBridge";
 import type { CvDiffSummary, RoleMatchRecommendation } from "../lib/matcherApi";
 
-interface JdModalProps {
+export interface JdModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   role: CompanyRole | null;
   details: JnfDetails | null;
   loading: boolean;
+  pending?: boolean;
   recommendation?: RoleMatchRecommendation | null;
   recommendationLoading?: boolean;
   cvDiffs?: CvDiffSummary | null;
@@ -107,6 +108,7 @@ export const JdModal: React.FC<JdModalProps> = ({
   role,
   details,
   loading,
+  pending = false,
   recommendation,
   recommendationLoading,
   cvDiffs,
@@ -504,28 +506,32 @@ export const JdModal: React.FC<JdModalProps> = ({
                       <div className="overflow-hidden rounded-lg border border-slate-200">
                         <table className="w-full border-collapse text-xs">
                           <tbody className="divide-y divide-slate-100">
-                            {compProfileEntries.map(([k, v]) => (
-                              <tr key={k}>
-                                <th className="w-44 bg-slate-50 px-3 py-1.5 text-left font-semibold text-slate-600">
-                                  {k}
-                                </th>
-                                <td className="px-3 py-1.5 whitespace-pre-wrap text-slate-800">
-                                  {/^https?:\/\//i.test(v) ? (
-                                    <a
-                                      href={v}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 font-medium text-blue-700 underline hover:text-blue-900"
-                                    >
-                                      {v}
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                  ) : (
-                                    v
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
+                            {compProfileEntries.map(([k, v]) => {
+                              const trimmedVal = v.trim();
+                              const isSafeHttpUrl = /^https?:\/\/[^\s<>"']+$/i.test(trimmedVal);
+                              return (
+                                <tr key={k}>
+                                  <th className="w-44 bg-slate-50 px-3 py-1.5 text-left font-semibold text-slate-600">
+                                    {k}
+                                  </th>
+                                  <td className="px-3 py-1.5 whitespace-pre-wrap text-slate-800">
+                                    {isSafeHttpUrl ? (
+                                      <a
+                                        href={trimmedVal}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-medium text-blue-700 underline hover:text-blue-900"
+                                      >
+                                        {trimmedVal}
+                                        <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    ) : (
+                                      v
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -565,7 +571,9 @@ export const JdModal: React.FC<JdModalProps> = ({
           {!role.applied && role.is_open && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5">
               <span className="text-xs font-semibold text-slate-600">
-                Quick apply to {role.company}:
+                {pending
+                  ? `Submitting application to ${role.company}…`
+                  : `Quick apply to ${role.company}:`}
               </span>
               <div className="flex items-center gap-1.5">
                 {([1, 2, 3] as CvNumber[]).map((cv) => {
@@ -574,20 +582,35 @@ export const JdModal: React.FC<JdModalProps> = ({
                     <button
                       key={cv}
                       type="button"
+                      disabled={pending}
                       onClick={() => {
+                        if (pending) return;
                         onApplyRole(role, cv);
                         onOpenChange(false);
                       }}
                       title={
                         getCvFocus(cv) ? `CV${cv}: ${getCvFocus(cv)}` : `Apply with CV${cv}`
                       }
-                      className={`cursor-pointer rounded-md px-3 py-1 text-xs font-bold text-white hover:opacity-95 ${
+                      className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-bold text-white transition ${
+                        pending
+                          ? "cursor-not-allowed opacity-60"
+                          : "cursor-pointer hover:opacity-95"
+                      } ${
                         isRec
                           ? "bg-violet-700 ring-2 ring-amber-400 ring-offset-1"
                           : "bg-blue-700 hover:bg-blue-800"
                       }`}
                     >
-                      {isRec ? `★ Apply CV${cv} (Recommended)` : `Apply with CV${cv}`}
+                      {pending ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Submitting…
+                        </>
+                      ) : isRec ? (
+                        `★ Apply CV${cv} (Recommended)`
+                      ) : (
+                        `Apply with CV${cv}`
+                      )}
                     </button>
                   );
                 })}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { X, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { LoginProfile, SecuritySlot, normalizeQuestion } from "../lib/erpParsers";
 import { ERP_EXTENSION_STORE_URL } from "../lib/erpBridge";
@@ -17,6 +17,28 @@ interface LoginModalProps {
   gmailAccount: GmailOtpAccount;
   onGmailAccountChange: (account: GmailOtpAccount) => void;
   bridgeReady: boolean;
+}
+
+function getSlotStatus(slot: SecuritySlot): {
+  label: "Ready" | "Skipped" | "Needs answer";
+  badgeClass: string;
+} {
+  if (!slot.use) {
+    return {
+      label: "Skipped",
+      badgeClass: "bg-slate-200 text-slate-700",
+    };
+  }
+  if (slot.question.trim() !== "" && slot.answer.trim() !== "") {
+    return {
+      label: "Ready",
+      badgeClass: "bg-emerald-100 text-emerald-800",
+    };
+  }
+  return {
+    label: "Needs answer",
+    badgeClass: "bg-amber-100 text-amber-900",
+  };
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -39,6 +61,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     loadRememberSecretsPreference()
   );
   const [fetching, setFetching] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showAnswers, setShowAnswers] = useState<[boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+  ]);
 
   useEffect(() => {
     if (open) {
@@ -46,8 +74,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setPassword(initialProfile.password);
       setSlots(padSlots(initialProfile.slots));
       setRememberSecrets(loadRememberSecretsPreference());
+      setShowPassword(false);
+      setShowAnswers([false, false, false]);
     }
   }, [open, initialProfile]);
+
+  const toggleAnswerVisibility = (index: 0 | 1 | 2) => {
+    setShowAnswers((prev) => {
+      const next: [boolean, boolean, boolean] = [prev[0], prev[1], prev[2]];
+      next[index] = !next[index];
+      return next;
+    });
+  };
 
   const handleFetch = async () => {
     const cleanRoll = rollno.trim();
@@ -150,12 +188,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[min(560px,96vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg bg-white shadow-xl">
           <div className="flex items-start justify-between bg-[#12305a] px-4 py-2.5 text-white">
             <div>
-              <span className="text-[11px] text-blue-300">
-                100% Local Browser Storage (Never sent to server)
-              </span>
               <Dialog.Title className="text-sm font-bold">Edit ERP Login</Dialog.Title>
+              <Dialog.Description className="text-[11px] text-blue-200">
+                100% Local Browser Storage (Never sent to server)
+              </Dialog.Description>
             </div>
-            <Dialog.Close className="text-white/80 hover:text-white cursor-pointer">
+            <Dialog.Close
+              aria-label="Close Edit ERP Login"
+              className="cursor-pointer text-white/80 hover:text-white"
+            >
               <X className="h-5 w-5" />
             </Dialog.Close>
           </div>
@@ -163,10 +204,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <form onSubmit={handleSubmit} className="flex flex-col gap-3 p-4">
             <GmailOtpSettings account={gmailAccount} onAccountChange={onGmailAccountChange} />
 
-            <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Roll Number
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="erp-rollno-input"
+                className="text-[10px] font-bold uppercase tracking-wider text-slate-500"
+              >
+                Roll Number
+              </label>
               <div className="flex gap-1.5">
                 <input
+                  id="erp-rollno-input"
                   type="text"
                   value={rollno}
                   onChange={(e) => setRollno(e.target.value)}
@@ -178,31 +225,54 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   }}
                   placeholder="e.g. 22XX10001"
                   required
+                  autoComplete="username"
                   className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
                 />
                 <button
                   type="button"
                   onClick={handleFetch}
                   disabled={!bridgeReady || fetching}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${fetching ? "animate-spin" : ""}`} />
                   {fetching ? "Fetching…" : "Fetch questions"}
                 </button>
               </div>
-            </label>
+            </div>
 
-            <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              ERP Password
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="ERP password"
-                required
-                className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
-              />
-            </label>
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="erp-password-input"
+                className="text-[10px] font-bold uppercase tracking-wider text-slate-500"
+              >
+                ERP Password
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  id="erp-password-input"
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="ERP password"
+                  required
+                  autoComplete="current-password"
+                  className="w-full rounded border border-slate-300 py-1.5 pl-2.5 pr-9 text-xs font-semibold text-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide ERP password" : "Show ERP password"}
+                  aria-pressed={showPassword}
+                  className="absolute right-1.5 cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
 
             {!bridgeReady && (
               <p className="text-xs leading-relaxed text-amber-900">
@@ -227,26 +297,56 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <div className="flex flex-col gap-2">
               {([0, 1, 2] as const).map((idx) => {
                 const slot = slots[idx];
+                const status = getSlotStatus(slot);
+                const revealed = showAnswers[idx];
                 return (
                   <div
                     key={idx}
                     className="grid grid-cols-[1fr_auto] gap-x-2.5 gap-y-1.5 rounded-md border border-slate-200 bg-slate-50 p-2.5"
                   >
-                    <div
-                      className={`col-span-2 text-xs font-semibold ${
-                        slot.question ? "text-[#12305a]" : "italic text-slate-400"
-                      }`}
-                    >
-                      {slot.question || `Question ${idx + 1} — click Fetch questions`}
+                    <div className="col-span-2 flex items-start justify-between gap-2">
+                      <div
+                        className={`text-xs font-semibold ${
+                          slot.question ? "text-[#12305a]" : "italic text-slate-400"
+                        }`}
+                      >
+                        {slot.question || `Question ${idx + 1} — click Fetch questions`}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${status.badgeClass}`}
+                      >
+                        {status.label}
+                      </span>
                     </div>
-                    <input
-                      type="password"
-                      value={slot.answer}
-                      onChange={(e) => updateSlot(idx, { answer: e.target.value })}
-                      placeholder="Security answer"
-                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900"
-                    />
-                    <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase text-slate-600 cursor-pointer">
+                    <div className="relative flex items-center">
+                      <input
+                        type={revealed ? "text" : "password"}
+                        value={slot.answer}
+                        onChange={(e) => updateSlot(idx, { answer: e.target.value })}
+                        placeholder="Security answer"
+                        autoComplete="off"
+                        aria-label={`Security answer ${idx + 1}`}
+                        className="w-full rounded border border-slate-300 bg-white py-1 pl-2.5 pr-8 text-xs font-semibold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => toggleAnswerVisibility(idx)}
+                        aria-label={
+                          revealed
+                            ? `Hide security answer ${idx + 1}`
+                            : `Show security answer ${idx + 1}`
+                        }
+                        aria-pressed={revealed}
+                        className="absolute right-1 cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        {revealed ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-bold uppercase text-slate-600">
                       <input
                         type="checkbox"
                         checked={slot.use}
@@ -259,7 +359,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               })}
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
               <input
                 type="checkbox"
                 checked={rememberSecrets}
@@ -272,14 +372,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                 >
                   Close
                 </button>
               </Dialog.Close>
               <button
                 type="submit"
-                className="rounded border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                className="cursor-pointer rounded border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-200"
               >
                 Save login
               </button>
@@ -288,7 +388,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   type="button"
                   onClick={handleSaveAndOpenCdc}
                   disabled={!bridgeReady || fetching}
-                  className="rounded bg-blue-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                  className="cursor-pointer rounded bg-blue-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50"
                 >
                   Save &amp; Open CDC
                 </button>

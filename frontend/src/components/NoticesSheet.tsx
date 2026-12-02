@@ -1,17 +1,36 @@
 import React, { useMemo, useState } from "react";
-import { Check, CheckCheck, CheckCircle2, Copy, FileText, Paperclip, Search, Users, X } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  Copy,
+  FileText,
+  Paperclip,
+  RotateCcw,
+  Search,
+  Users,
+  X,
+} from "lucide-react";
 import {
   CompanyRole,
   PlacementNotice,
   doesNoticeMatchCompany,
   extractKgpRollNumbers,
   isKgpRollNumber,
+  splitGluedUrl,
 } from "../lib/erpParsers";
 import type { ErpAttachmentRequest } from "../lib/erpBridge";
 
-type NoticeQuickFilter = "all" | "unread" | "attachments" | "applied";
+type NoticeQuickFilter =
+  | "all"
+  | "unread"
+  | "attachments"
+  | "applied"
+  | "shortlist"
+  | "interview"
+  | "test";
 
-interface NoticesSheetProps {
+export interface NoticesSheetProps {
   notices: PlacementNotice[];
   companies: CompanyRole[];
   readIds: Set<string>;
@@ -19,11 +38,13 @@ interface NoticesSheetProps {
   externalSearch?: string;
   onClearExternalSearch?: () => void;
   onMarkRead: (id: string) => void;
+  onMarkUnread?: (id: string) => void;
   onMarkAllRead: () => void;
   onOpenAttachment: (req: ErpAttachmentRequest) => void;
+  onOpenRole?: (role: CompanyRole) => void;
 }
 
-const INLINE_TOKEN_RE = /(https?:\/\/[^\s<>"')]+)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)/g;
+const INLINE_TOKEN_RE = /(https?:\/\/[^\s<>"']+)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)/g;
 const LABEL_LINE_RE =
   /^(Registration Link(?: for [^:\n]+)?|Additional Details Form|Application Link|Assessment Link|Test Link|Join link|Form link|Google Form|Meeting link|Webinar number|Webinar password|Session number|Session password|Meeting ID|Reporting Time|Passcode|Password|Deadline|Venue|Note|POC|Mode|Link|PFA|PFB)\s*[:：]\s*(.*)$/i;
 const STUDENT_DASH_ROLL_RE = /^(?:(\d{1,3}\.)\s+)?(.+?)\s*[-–—]\s*(\d{2}[A-Z]{2}\d[A-Z0-9]{2}\d{2})$/;
@@ -87,18 +108,26 @@ function renderInlineText(text: string, keyPrefix: string, normalizedUserRoll: s
     }
     const token = match[0];
     if (match[1]) {
-      parts.push(
-        <a
-          key={`${keyPrefix}-u-${match.index}`}
-          href={token}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="font-medium break-all text-blue-700 underline hover:text-blue-900"
-        >
-          {token}
-        </a>
-      );
+      const { url, tail } = splitGluedUrl(token);
+      if (/^https?:\/\//i.test(url)) {
+        parts.push(
+          <a
+            key={`${keyPrefix}-u-${match.index}`}
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="font-medium break-all text-blue-700 underline hover:text-blue-900"
+          >
+            {url}
+          </a>
+        );
+      } else {
+        pushPlainWithRollHighlight(url, `${keyPrefix}-u-plain-${match.index}`);
+      }
+      if (tail) {
+        pushPlainWithRollHighlight(tail, `${keyPrefix}-u-tail-${match.index}`);
+      }
     } else if (match[2]) {
       parts.push(
         <strong key={`${keyPrefix}-b-${match.index}`} className="font-bold text-slate-900">
@@ -370,6 +399,13 @@ const NoticeBody: React.FC<{
   return <>{blocks}</>;
 };
 
+function matchesCategoryFilter(category: string, filter: "shortlist" | "interview" | "test"): boolean {
+  const low = (category || "").toLowerCase();
+  if (filter === "shortlist") return low.includes("shortlist");
+  if (filter === "interview") return low.includes("interview");
+  return low.includes("test") || low.includes("assessment") || low.includes("coding");
+}
+
 export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   notices,
   companies,
@@ -378,8 +414,10 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   externalSearch,
   onClearExternalSearch,
   onMarkRead,
+  onMarkUnread,
   onMarkAllRead,
   onOpenAttachment,
+  onOpenRole,
 }) => {
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<NoticeQuickFilter>("all");
@@ -413,6 +451,20 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   );
   const appliedNoticeCount = matchedAppliedByNoticeId.size;
 
+  const categoryChips = useMemo(() => {
+    const specs: Array<{ id: "shortlist" | "interview" | "test"; label: string }> = [
+      { id: "shortlist", label: "Shortlist" },
+      { id: "interview", label: "Interview" },
+      { id: "test", label: "Test" },
+    ];
+    return specs
+      .map((spec) => ({
+        ...spec,
+        count: notices.filter((n) => matchesCategoryFilter(n.category, spec.id)).length,
+      }))
+      .filter((chip) => chip.count > 0);
+  }, [notices]);
+
   const filtered = useMemo(() => {
     const q = activeSearch.trim().toLowerCase();
     return notices.filter((n) => {
@@ -420,6 +472,14 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
       if (quickFilter === "unread" && readIds.has(idStr)) return false;
       if (quickFilter === "attachments" && !n.has_attachment) return false;
       if (quickFilter === "applied" && !matchedAppliedByNoticeId.has(idStr)) return false;
+      if (
+        (quickFilter === "shortlist" ||
+          quickFilter === "interview" ||
+          quickFilter === "test") &&
+        !matchesCategoryFilter(n.category, quickFilter)
+      ) {
+        return false;
+      }
 
       if (!q) return true;
       return (
@@ -432,8 +492,9 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   }, [notices, activeSearch, quickFilter, readIds, matchedAppliedByNoticeId]);
 
   const toggleExpand = (n: PlacementNotice) => {
-    if (typeof window !== "undefined" && window.getSelection()?.toString()) {
-      return;
+    if (typeof window !== "undefined") {
+      const sel = window.getSelection?.()?.toString().trim();
+      if (sel) return;
     }
     const id = String(n.id);
     onMarkRead(id);
@@ -516,7 +577,52 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
             </button>
           );
         })}
+
+        {categoryChips.length > 0 && (
+          <>
+            <span className="mx-0.5 h-3.5 w-px bg-slate-200" aria-hidden="true" />
+            {categoryChips.map((chip) => {
+              const active = quickFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setQuickFilter(active ? "all" : chip.id)}
+                  className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                    active
+                      ? "bg-blue-700 text-white shadow-xs"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {chip.label} ({chip.count})
+                </button>
+              );
+            })}
+          </>
+        )}
       </div>
+
+      {/* External Company Filter Banner */}
+      {externalSearch && externalSearch.trim() !== "" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-3 py-1.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+            Filtered by company:{" "}
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-950">
+              {externalSearch.trim()}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              onClearExternalSearch?.();
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-amber-900 transition hover:border-amber-500 hover:bg-amber-100"
+          >
+            Clear filter ×
+          </button>
+        </div>
+      )}
 
       {filtered.length > 0 ? (
         <div className="divide-y divide-slate-100">
@@ -551,16 +657,36 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
                       />
                     )}
                     <span className="text-xs font-bold text-slate-900">{n.company}</span>
-                    {matchedApplied && (
-                      <span
-                        className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-800"
-                        title={`You applied to ${matchedApplied.company} (${matchedApplied.role})`}
-                      >
-                        <CheckCircle2 className="h-2.5 w-2.5" />
-                        Applied
-                        {matchedApplied.applied_cv ? ` · CV${matchedApplied.applied_cv}` : ""}
-                      </span>
-                    )}
+                    {matchedApplied &&
+                      (onOpenRole ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenRole(matchedApplied);
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-800 transition hover:bg-emerald-200 hover:text-emerald-950"
+                          title={`Open JD for ${matchedApplied.company} (${matchedApplied.role})`}
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          <span>
+                            Applied
+                            {matchedApplied.applied_cv ? ` · CV${matchedApplied.applied_cv}` : ""}
+                          </span>
+                          <span className="border-l border-emerald-300 pl-1 text-[9px] font-bold underline decoration-emerald-600/70">
+                            View JD
+                          </span>
+                        </button>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-800"
+                          title={`You applied to ${matchedApplied.company} (${matchedApplied.role})`}
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          Applied
+                          {matchedApplied.applied_cv ? ` · CV${matchedApplied.applied_cv}` : ""}
+                        </span>
+                      ))}
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${categoryPillClass(
                         n.category
@@ -608,6 +734,26 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
                 {isExpanded ? (
                   <div className="mt-1.5 min-w-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50/90 p-2.5 text-xs leading-relaxed text-slate-800 [overflow-wrap:anywhere]">
                     <NoticeBody text={n.notice} normalizedUserRoll={normalizedUserRoll} />
+                    {onMarkUnread && (
+                      <div className="mt-2 flex items-center justify-end border-t border-slate-200/80 pt-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMarkUnread(idStr);
+                            setExpandedIds((prev) => {
+                              const next = new Set(prev);
+                              next.delete(idStr);
+                              return next;
+                            });
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 transition hover:border-blue-400 hover:text-blue-700"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Mark unread
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="mt-1 line-clamp-2 break-words text-xs text-slate-600 [overflow-wrap:anywhere]">
