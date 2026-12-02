@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { CheckCheck, CheckCircle2, FileText, Paperclip, Search, X } from "lucide-react";
+import { Check, CheckCheck, CheckCircle2, Copy, FileText, Paperclip, Search, Users, X } from "lucide-react";
 import {
   CompanyRole,
   PlacementNotice,
   doesNoticeMatchCompany,
+  extractKgpRollNumbers,
+  isKgpRollNumber,
 } from "../lib/erpParsers";
 import type { ErpAttachmentRequest } from "../lib/erpBridge";
 
@@ -13,6 +15,7 @@ interface NoticesSheetProps {
   notices: PlacementNotice[];
   companies: CompanyRole[];
   readIds: Set<string>;
+  userRollno?: string;
   externalSearch?: string;
   onClearExternalSearch?: () => void;
   onMarkRead: (id: string) => void;
@@ -20,7 +23,11 @@ interface NoticesSheetProps {
   onOpenAttachment: (req: ErpAttachmentRequest) => void;
 }
 
-const URL_TOKEN_RE = /(https?:\/\/[^\s<>"')]+)/g;
+const INLINE_TOKEN_RE = /(https?:\/\/[^\s<>"')]+)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)/g;
+const LABEL_LINE_RE =
+  /^(Registration Link(?: for [^:\n]+)?|Additional Details Form|Application Link|Assessment Link|Test Link|Join link|Form link|Google Form|Meeting link|Webinar number|Webinar password|Session number|Session password|Meeting ID|Reporting Time|Passcode|Password|Deadline|Venue|Note|POC|Mode|Link|PFA|PFB)\s*[:：]\s*(.*)$/i;
+const STUDENT_DASH_ROLL_RE = /^(?:(\d{1,3}\.)\s+)?(.+?)\s*[-–—]\s*(\d{2}[A-Z]{2}\d[A-Z0-9]{2}\d{2})$/;
+const STUDENT_SPACE_ROLL_RE = /^(\d{1,3}\.)\s+([A-Za-z][A-Za-z.\s]{1,50}?)\s+(\d{2}[A-Z]{2}\d[A-Z0-9]{2}\d{2})$/;
 
 function categoryPillClass(category: string): string {
   const low = (category || "").toLowerCase();
@@ -42,32 +49,332 @@ function categoryPillClass(category: string): string {
   return "bg-slate-100 text-slate-700";
 }
 
-function renderLinkifiedText(text: string): React.ReactNode {
+function renderInlineText(text: string, keyPrefix: string, normalizedUserRoll: string): React.ReactNode {
   if (!text) return null;
-  const parts = text.split(URL_TOKEN_RE);
-  return parts.map((part, idx) => {
-    if (/^https?:\/\//i.test(part)) {
-      return (
+  const parts: React.ReactNode[] = [];
+  let lastIdx = 0;
+  const re = new RegExp(INLINE_TOKEN_RE.source, "g");
+  let match: RegExpExecArray | null;
+
+  const pushPlainWithRollHighlight = (segment: string, segKey: string) => {
+    if (!segment) return;
+    if (!normalizedUserRoll) {
+      parts.push(<React.Fragment key={segKey}>{segment}</React.Fragment>);
+      return;
+    }
+    const idx = segment.toUpperCase().indexOf(normalizedUserRoll);
+    if (idx < 0) {
+      parts.push(<React.Fragment key={segKey}>{segment}</React.Fragment>);
+      return;
+    }
+    const before = segment.slice(0, idx);
+    const hit = segment.slice(idx, idx + normalizedUserRoll.length);
+    const after = segment.slice(idx + normalizedUserRoll.length);
+    parts.push(
+      <React.Fragment key={segKey}>
+        {before}
+        <mark className="rounded bg-emerald-200 px-1 py-0.2 font-mono font-bold text-emerald-950">
+          {hit}
+        </mark>
+        {after}
+      </React.Fragment>
+    );
+  };
+
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      pushPlainWithRollHighlight(text.slice(lastIdx, match.index), `${keyPrefix}-t-${lastIdx}`);
+    }
+    const token = match[0];
+    if (match[1]) {
+      parts.push(
         <a
-          key={idx}
-          href={part}
+          key={`${keyPrefix}-u-${match.index}`}
+          href={token}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
           className="font-medium break-all text-blue-700 underline hover:text-blue-900"
         >
-          {part}
+          {token}
         </a>
       );
+    } else if (match[2]) {
+      parts.push(
+        <strong key={`${keyPrefix}-b-${match.index}`} className="font-bold text-slate-900">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (match[3]) {
+      parts.push(
+        <em key={`${keyPrefix}-i-${match.index}`} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
+    lastIdx = re.lastIndex;
+  }
+
+  if (lastIdx < text.length) {
+    pushPlainWithRollHighlight(text.slice(lastIdx), `${keyPrefix}-tail`);
+  }
+  return parts;
 }
+
+const RollNumberGrid: React.FC<{
+  rolls: string[];
+  normalizedUserRoll: string;
+}> = ({ rolls, normalizedUserRoll }) => {
+  const [copied, setCopied] = useState(false);
+  const userInList = Boolean(
+    normalizedUserRoll && rolls.some((r) => r.toUpperCase() === normalizedUserRoll)
+  );
+
+  const handleCopy = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(rolls.join("\n"));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div
+      className="my-1.5 rounded-md border border-slate-200 bg-white p-2"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-100 pb-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-slate-700">
+            <Users className="h-3 w-3 text-slate-500" />
+            Roll Numbers ({rolls.length})
+          </span>
+          {userInList && (
+            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
+              Your roll is listed
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:border-blue-300 hover:text-blue-700"
+          title="Copy all roll numbers"
+        >
+          {copied ? <Check className="h-2.5 w-2.5 text-emerald-600" /> : <Copy className="h-2.5 w-2.5" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {rolls.map((roll, idx) => {
+          const isMine = Boolean(normalizedUserRoll && roll.toUpperCase() === normalizedUserRoll);
+          return (
+            <span
+              key={`${roll}-${idx}`}
+              className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold select-all ${
+                isMine
+                  ? "border-emerald-400 bg-emerald-100 text-emerald-950 ring-1 ring-emerald-400"
+                  : "border-slate-200 bg-slate-50 text-slate-800"
+              }`}
+            >
+              {roll}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+interface StudentRow {
+  serial?: string;
+  name: string;
+  roll: string;
+}
+
+function parseStudentRow(line: string): StudentRow | null {
+  const dash = line.match(STUDENT_DASH_ROLL_RE);
+  if (dash) {
+    return { serial: dash[1], name: dash[2].trim(), roll: dash[3] };
+  }
+  const space = line.match(STUDENT_SPACE_ROLL_RE);
+  if (space) {
+    return { serial: space[1], name: space[2].trim(), roll: space[3] };
+  }
+  return null;
+}
+
+const NoticeBody: React.FC<{
+  text: string;
+  normalizedUserRoll: string;
+}> = ({ text, normalizedUserRoll }) => {
+  if (!text) {
+    return <p className="italic text-slate-400">No notice text.</p>;
+  }
+
+  const lines = text.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let rollBuffer: string[] = [];
+  let studentBuffer: StudentRow[] = [];
+  let bulletBuffer: string[] = [];
+
+  const flushRolls = (keyPrefix: string) => {
+    if (rollBuffer.length === 0) return;
+    if (rollBuffer.length >= 2) {
+      blocks.push(
+        <RollNumberGrid
+          key={`${keyPrefix}-rolls`}
+          rolls={rollBuffer}
+          normalizedUserRoll={normalizedUserRoll}
+        />
+      );
+    } else {
+      const only = rollBuffer[0];
+      const isMine = Boolean(normalizedUserRoll && only.toUpperCase() === normalizedUserRoll);
+      blocks.push(
+        <p key={`${keyPrefix}-roll1`} className="my-0.5">
+          <span
+            className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+              isMine
+                ? "border-emerald-400 bg-emerald-100 text-emerald-950"
+                : "border-slate-200 bg-white text-slate-800"
+            }`}
+          >
+            {only}
+          </span>
+        </p>
+      );
+    }
+    rollBuffer = [];
+  };
+
+  const flushStudents = (keyPrefix: string) => {
+    if (studentBuffer.length === 0) return;
+    blocks.push(
+      <div
+        key={`${keyPrefix}-students`}
+        className="my-1.5 divide-y divide-slate-100 rounded-md border border-slate-200 bg-white"
+      >
+        {studentBuffer.map((row, idx) => {
+          const isMine = Boolean(
+            normalizedUserRoll && row.roll.toUpperCase() === normalizedUserRoll
+          );
+          return (
+            <div
+              key={`${row.roll}-${idx}`}
+              className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2.5 py-1 ${
+                isMine ? "bg-emerald-50/80" : ""
+              }`}
+            >
+              <span className="min-w-0 text-[11.5px] font-medium text-slate-900">
+                {row.serial && (
+                  <span className="mr-1.5 font-mono text-[10.5px] text-slate-400">
+                    {row.serial}
+                  </span>
+                )}
+                {row.name}
+              </span>
+              <span
+                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold select-all ${
+                  isMine
+                    ? "border-emerald-400 bg-emerald-100 text-emerald-950 ring-1 ring-emerald-400"
+                    : "border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                {row.roll}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+    studentBuffer = [];
+  };
+
+  const flushBullets = (keyPrefix: string) => {
+    if (bulletBuffer.length === 0) return;
+    blocks.push(
+      <ul key={`${keyPrefix}-ul`} className="my-1 list-disc space-y-0.5 pl-4">
+        {bulletBuffer.map((item, idx) => (
+          <li key={idx} className="break-words [overflow-wrap:anywhere]">
+            {renderInlineText(item, `${keyPrefix}-b${idx}`, normalizedUserRoll)}
+          </li>
+        ))}
+      </ul>
+    );
+    bulletBuffer = [];
+  };
+
+  const flushAll = (keyPrefix: string) => {
+    flushRolls(keyPrefix);
+    flushStudents(keyPrefix);
+    flushBullets(keyPrefix);
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    const key = `ln-${idx}`;
+
+    if (!line) {
+      flushAll(key);
+      return;
+    }
+
+    if (isKgpRollNumber(line)) {
+      flushStudents(key);
+      flushBullets(key);
+      rollBuffer.push(line);
+      return;
+    }
+
+    const student = parseStudentRow(line);
+    if (student) {
+      flushRolls(key);
+      flushBullets(key);
+      studentBuffer.push(student);
+      return;
+    }
+
+    const bulletMatch = line.match(/^(?:•|\*)\s+(.*)$/);
+    if (bulletMatch) {
+      flushRolls(key);
+      flushStudents(key);
+      bulletBuffer.push(bulletMatch[1]);
+      return;
+    }
+
+    flushAll(key);
+
+    const labelMatch = line.match(LABEL_LINE_RE);
+    if (labelMatch) {
+      const label = labelMatch[1].replace(/\s+/g, " ");
+      const rest = (labelMatch[2] || "").trim();
+      blocks.push(
+        <p key={key} className="my-1 break-words [overflow-wrap:anywhere]">
+          <span className="font-bold text-slate-900">{label}:</span>
+          {rest ? <> {renderInlineText(rest, key, normalizedUserRoll)}</> : null}
+        </p>
+      );
+      return;
+    }
+
+    blocks.push(
+      <p key={key} className="my-0.5 break-words [overflow-wrap:anywhere]">
+        {renderInlineText(line, key, normalizedUserRoll)}
+      </p>
+    );
+  });
+
+  flushAll("end");
+  return <>{blocks}</>;
+};
 
 export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   notices,
   companies,
   readIds,
+  userRollno,
   externalSearch,
   onClearExternalSearch,
   onMarkRead,
@@ -78,6 +385,7 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   const [quickFilter, setQuickFilter] = useState<NoticeQuickFilter>("all");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
+  const normalizedUserRoll = (userRollno || "").trim().toUpperCase();
   const activeSearch = externalSearch !== undefined && externalSearch !== "" ? externalSearch : search;
 
   const appliedCompanies = useMemo(
@@ -124,6 +432,9 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
   }, [notices, activeSearch, quickFilter, readIds, matchedAppliedByNoticeId]);
 
   const toggleExpand = (n: PlacementNotice) => {
+    if (typeof window !== "undefined" && window.getSelection()?.toString()) {
+      return;
+    }
     const id = String(n.id);
     onMarkRead(id);
     setExpandedIds((prev) => {
@@ -214,6 +525,10 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
             const isUnread = !readIds.has(idStr);
             const isExpanded = expandedIds.has(idStr);
             const matchedApplied = matchedAppliedByNoticeId.get(idStr);
+            const noticeRolls = extractKgpRollNumbers(n.notice);
+            const userIsListed = Boolean(
+              normalizedUserRoll && noticeRolls.some((r) => r.toUpperCase() === normalizedUserRoll)
+            );
 
             return (
               <div
@@ -253,6 +568,14 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
                     >
                       {n.category}
                     </span>
+                    {userIsListed && (
+                      <span
+                        className="inline-flex items-center gap-0.5 rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-900"
+                        title={`Your roll number (${normalizedUserRoll}) appears in this notice`}
+                      >
+                        You&apos;re listed
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -283,11 +606,13 @@ export const NoticesSheet: React.FC<NoticesSheetProps> = ({
                 </div>
 
                 {isExpanded ? (
-                  <div className="mt-1.5 rounded-md border border-slate-200 bg-slate-50/90 p-2.5 text-xs leading-relaxed whitespace-pre-wrap text-slate-800">
-                    {renderLinkifiedText(n.notice)}
+                  <div className="mt-1.5 min-w-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50/90 p-2.5 text-xs leading-relaxed text-slate-800 [overflow-wrap:anywhere]">
+                    <NoticeBody text={n.notice} normalizedUserRoll={normalizedUserRoll} />
                   </div>
                 ) : (
-                  <div className="mt-1 line-clamp-2 text-xs text-slate-600">{n.preview}</div>
+                  <div className="mt-1 line-clamp-2 break-words text-xs text-slate-600 [overflow-wrap:anywhere]">
+                    {n.preview}
+                  </div>
                 )}
               </div>
             );

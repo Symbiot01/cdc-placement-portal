@@ -115,8 +115,10 @@ export interface FormattedCtc {
 function decodeHtmlEntities(input: string): string {
   if (!input) return "";
   if (typeof DOMParser !== "undefined") {
+    // Escape '<' so literal '</textarea>' inside ERP text cannot break out of <textarea>.
+    const escaped = input.replace(/</g, "&lt;");
     const doc = new DOMParser().parseFromString(
-      `<!doctype html><body><textarea>${input}</textarea>`,
+      `<!doctype html><body><textarea>${escaped}</textarea>`,
       "text/html"
     );
     const ta = doc.querySelector("textarea");
@@ -127,8 +129,16 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    });
 }
 
 export function stripHtml(value: string): string {
@@ -193,9 +203,11 @@ export function decideSecurityAnswer(
 
 export function extractAttr(value: string, name: string): string {
   if (!value) return "";
-  const re = new RegExp(`${name}\\s*=\\s*['"]([^'"]*)['"]`, "is");
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|[\\s<])${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "is");
   const m = value.match(re);
-  return m ? decodeHtmlEntities(m[1]).trim() : "";
+  const raw = m ? (m[1] ?? m[2] ?? "") : "";
+  return raw ? decodeHtmlEntities(raw).trim() : "";
 }
 
 export function extractHiddenInput(page: string, name: string): string {
@@ -395,19 +407,142 @@ export function splitGluedUrl(rawUrl: string): { url: string; tail: string } {
   return { url: working, tail: suffix };
 }
 
+const KGP_ROLL_SRC = "\\d{2}[A-Z]{2}\\d[A-Z0-9]{2}\\d{2}";
+const KGP_ROLL_EXACT_RE = new RegExp(`^${KGP_ROLL_SRC}$`);
+const KGP_ROLL_GLOBAL_RE = new RegExp(KGP_ROLL_SRC, "g");
+
+const KNOWN_CAMELCASE_WORDS = new Set([
+  "ios",
+  "ebay",
+  "youtube",
+  "linkedin",
+  "github",
+  "javascript",
+  "typescript",
+  "pytorch",
+  "autocad",
+  "solidworks",
+  "matlab",
+  "mckinsey",
+  "onedrive",
+  "sharepoint",
+  "whatsapp",
+  "iphone",
+  "macbook",
+  "powerpoint",
+  "workday",
+  "servicenow",
+  "mediatek",
+  "mathworks",
+  "infoedge",
+  "pulllogic",
+  "layer10",
+  "pluswealth",
+  "unifyapps",
+  "alphagrep",
+  "blackrock",
+  "mastercard",
+  "flipkart",
+  "microsoft",
+  "qualcomm",
+  "webex",
+  "devops",
+  "genai",
+  "fintech",
+  "edtech",
+  "deeptech",
+  "biotech",
+  "agritech",
+  "cleantech",
+  "medtech",
+  "inmobi",
+  "paytm",
+  "phonepe",
+  "razorpay",
+  "hackerrank",
+  "hackerearth",
+  "codechef",
+  "leetcode",
+  "codeforces",
+  "superset",
+  "myworkdayjobs",
+  "ipad",
+  "geounit",
+  "inbev",
+  "signin",
+  "login",
+  "optin",
+  "plugin",
+  "checkin",
+  "builtin",
+  "walkin",
+  "dropin",
+]);
+
+const BOUNDARY_PROSE_STARTERS = new Set([
+  "all",
+  "any",
+  "as",
+  "at",
+  "attendance",
+  "batch",
+  "best",
+  "by",
+  "candidates",
+  "candidate",
+  "eligible",
+  "for",
+  "further",
+  "if",
+  "in",
+  "interested",
+  "kindly",
+  "late",
+  "make",
+  "mock",
+  "no",
+  "note",
+  "only",
+  "please",
+  "registration",
+  "reporting",
+  "schedule",
+  "session",
+  "students",
+  "student",
+  "test",
+  "the",
+  "this",
+  "those",
+  "venue",
+  "what",
+]);
+
+// Matches real HTML tags while respecting quoted attributes (so `>>` inside title='...' never closes early).
+const SAFE_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/g;
+
+export function isKgpRollNumber(token: string): boolean {
+  return KGP_ROLL_EXACT_RE.test((token || "").trim());
+}
+
+export function extractKgpRollNumbers(text: string): string[] {
+  return (text || "").match(KGP_ROLL_GLOBAL_RE) || [];
+}
+
 export function noticeTextFromHtml(value: string): string {
   if (!value) return "";
   let text = decodeHtmlEntities(value);
   text = text
     // Ensure closing anchors / spans after URLs don't glue to following prose
     .replace(/<\/a\s*>/gi, " ")
-    .replace(/<(?:b|strong)[^>]*>([\s\S]*?)<\/(?:b|strong)>/gi, "**$1**")
-    .replace(/<(?:i|em)[^>]*>([\s\S]*?)<\/(?:i|em)>/gi, "*$1*")
+    .replace(/<(?:b|strong)\b[^>]*>([\s\S]*?)<\/(?:b|strong)>/gi, "**$1**")
+    .replace(/<(?:i|em)\b[^>]*>([\s\S]*?)<\/(?:i|em)>/gi, "*$1*")
     .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(?:p|div|h[1-6]|tr)>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "\n• ")
+    .replace(/<\/?(?:p|div|h[1-6]|tr|table|thead|tbody|ul|ol|blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<\/?(?:td|th)\b[^>]*>/gi, " ")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
     .replace(/<\/li>/gi, "\n")
-    .replace(/<[^>]+>/g, " ");
+    .replace(SAFE_HTML_TAG_RE, " ");
   text = decodeHtmlEntities(text);
 
   return prettifyNoticeText(text);
@@ -415,10 +550,15 @@ export function noticeTextFromHtml(value: string): string {
 
 /**
  * CDC notice bodies often arrive as one long run-on string (labels, URLs,
- * numbered lists, and PPO names glued together). Re-introduce readable breaks.
+ * numbered lists, shortlist roll numbers, and PPO names glued together).
+ * Re-introduce readable breaks while keeping URLs and brand names intact.
  */
 export function prettifyNoticeText(raw: string): string {
-  let text = (raw || "").replace(/\r\n/g, "\n").trim();
+  let text = (raw || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\r\n?|\u2028|\u2029|\u000B/g, "\n")
+    .trim();
   if (!text) return "";
 
   // 1) Split labeled fields first (longest-first alternation) so greedy URL
@@ -458,6 +598,34 @@ export function prettifyNoticeText(raw: string): string {
   const labelAlt = labels.map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   text = text.replace(new RegExp(`(?<![\\nA-Za-z])((?:${labelAlt})\\s*[:：])`, "gi"), "\n$1");
 
+  // Also split TitleCase labels glued directly to a preceding word/paren/digit (e.g. "ComplexNote:", "OfflineVenue:")
+  const titleLabels = [
+    "Registration Link(?: for [^:\\n]+)?",
+    "Additional Details Form",
+    "Application Link",
+    "Assessment Link",
+    "Test Link",
+    "Join [Ll]ink",
+    "Form [Ll]ink",
+    "Google Form",
+    "Meeting [Ll]ink",
+    "Webinar (?:number|password)",
+    "Session (?:number|password)",
+    "Meeting ID",
+    "Reporting Time",
+    "Passcode",
+    "Password",
+    "Deadline",
+    "Venue",
+    "Note",
+    "POC",
+    "Mode",
+    "Link",
+    "PFA",
+    "PFB",
+  ].join("|");
+  text = text.replace(new RegExp(`([a-z0-9).])((?:${titleLabels})\\s*[:：])`, "g"), "$1\n$2");
+
   // 2) Protect URLs from sentence-splitting (domains contain ".us" etc.) and
   //    peel off any CDC prose glued directly to the end of the URL.
   const urls: string[] = [];
@@ -471,8 +639,24 @@ export function prettifyNoticeText(raw: string): string {
     return tail ? `${token}${tail}` : token;
   });
 
-  // Year jammed into a numbered item: "20261. [PPT" → "2026\n1. [PPT"
+  // 3) Colon glues outside URLs:
+  //    - "Edelweiss:22CS30014..." or "Edelweiss:-22CS30014..." -> newline before rollno
+  text = text.replace(
+    new RegExp(`([A-Za-z)])\\s*[:：]\\s*-?\\s*(?=${KGP_ROLL_SRC})`, "g"),
+    "$1:\n"
+  );
+  //    - "followings:1) ..." -> newline before numbered item
+  text = text.replace(/([A-Za-z)])\s*[:：](?=\d{1,2}[.)]\s)/g, "$1:\n");
+  //    - "student(s):SUJAY...", "role:ABHIRUP...", "October:Please...", "Schedule:Infrastructure..."
+  text = text.replace(
+    /\b(student\(s\)|students|candidates|role|followings?|schedule|below|process|requirements|details|expect|attn|erp|tests|for):(?=[A-Z])/gi,
+    "$1:\n"
+  );
+  text = text.replace(/([A-Za-z)]):(?=[A-Z][a-z]{2,}\b)/g, "$1:\n");
+
+  // Year jammed into a numbered item or sentence: "20261. [PPT" → "2026\n1. [PPT", "2026All" → "2026\nAll"
   text = text.replace(/(\b20\d{2})(\d{1,2}\.\s)/g, "$1\n$2");
+  text = text.replace(/(\b20\d{2})([A-Z][a-z]{2,}\b)/g, "$1\n$2");
 
   // URL token glued to preceding text → own line
   text = text.replace(/([^\s\n])(⟦URL\d+⟧)/g, "$1\n$2");
@@ -480,9 +664,12 @@ export function prettifyNoticeText(raw: string): string {
   // URL token followed immediately by a sentence / capital word on the same line → newline
   text = text.replace(/(⟦URL\d+⟧)[ \t]+([A-Z][a-z]{1,14}\b)/g, "$1\n$2");
 
-  // Numbered list item starting mid-line (must NOT be preceded by a digit, or
-  // "2026. " gets split into "20" + "26. " and rendered as an <ol>).
+  // Numbered list item starting mid-line ("1. ..." and "1) ...", avoiding splitting years like "2026. ")
   text = text.replace(/([^\n\d])(\d{1,2}\.\s+(?:\[[^\]]+\]|[A-Z*(]))/g, "$1\n$2");
+  text = text.replace(/([^\n\d(])(\d{1,2}\)\s+[A-Z])/g, "$1\n$2");
+
+  // Lettered list items mid-line: "followings.a) They...event.b) They..."
+  text = text.replace(/([.:;?!]|\s)([a-z]\)\s+[A-Z])/g, "$1\n$2");
 
   // Weekday schedule headers mid-line
   text = text.replace(
@@ -490,15 +677,57 @@ export function prettifyNoticeText(raw: string): string {
     "$1\n$2"
   );
 
-  // PPO / shortlist: roll number (e.g. 22EE38016, 22CE3FP14, 25EC62R03) glued to
-  // the next name or sentence.
-  text = text.replace(/(\d{2}[A-Z]{2}[A-Z0-9]{3}\d{2})(?=[A-Z])/g, "$1\n");
+  // 4) Roll numbers & student lists:
+  //    - Strip stray leading hyphen glued onto a roll number line ("-23IE10030..." → "23IE10030...")
+  text = text.replace(new RegExp(`(^|\\n)[ \\t]*-(?=${KGP_ROLL_SRC})`, "g"), "$1");
+  //    - Put a newline before a glued roll-number run preceded by text ("WEX -23IE1003022EC39035" or "WEX 23IE1003022EC39035")
+  text = text.replace(
+    new RegExp(`([A-Za-z)])[ \\t]+-?(?=${KGP_ROLL_SRC}${KGP_ROLL_SRC})`, "g"),
+    "$1\n"
+  );
+  //    - Split table header glued to first serial+name ("Roll Number1Vatsal" → "Roll Number\n1Vatsal")
+  text = text.replace(/(\bRoll\s*(?:No\.?|Number)|Sl\.?\s*No\.?)(\d{1,3}[A-Z])/gi, "$1\n$2");
+  //    - Split roll numbers glued directly to another roll, serial+name, or uppercase text
+  text = text.replace(new RegExp(`(${KGP_ROLL_SRC})(?=[A-Z0-9])`, "g"), "$1\n");
+  //    - Split comma/semicolon/pipe-separated roll number lists onto clean individual lines
+  text = text.replace(
+    new RegExp(`(${KGP_ROLL_SRC})\\s*[,;|/]\\s*(?=${KGP_ROLL_SRC})`, "g"),
+    "$1\n"
+  );
+  //    - Split space-separated roll numbers or PPO "Name - RollNo Name2 - RollNo2" entries
+  text = text.replace(
+    new RegExp(
+      `(${KGP_ROLL_SRC})[ \\t]+(?=(?:${KGP_ROLL_SRC}|[A-Z][A-Za-z.\\s]{1,45}\\s*-\\s*\\d{2}[A-Z]{2}|\\d{1,3}[.)]?\\s*[A-Z][a-z]|The\\s+students\\b|CDC\\b))`,
+      "g"
+    ),
+    "$1\n"
+  );
+  //    - Format glued serial+name lines ("1Vatsal Gutgutia..." → "1. Vatsal Gutgutia...")
+  text = text.replace(/(^|\n)(\d{1,3})([A-Z][a-z]{2,})/g, "$1$2. $3");
+  //    - Normalize glued hyphen before roll number ("KRITHANYA R- 22HS10030" → "KRITHANYA R - 22HS10030")
+  text = text.replace(new RegExp(`([A-Za-z])-\\s*(${KGP_ROLL_SRC})`, "g"), "$1 - $2");
+
+  // 5) Word glued to a known notice prose starter ("ComplexStudents" → "Complex\nStudents", "EmailIn" → "Email\nIn")
+  text = text.replace(/\b([A-Za-z]*[a-z]{2,})([A-Z][a-z]{1,15})\b/g, (full, prefix, starter) => {
+    if (KNOWN_CAMELCASE_WORDS.has(full.toLowerCase())) return full;
+    if (BOUNDARY_PROSE_STARTERS.has(starter.toLowerCase())) {
+      return `${prefix}\n${starter}`;
+    }
+    return full;
+  });
 
   // Closing paren glued to a new sentence: ")Interested and eligible…"
   text = text.replace(/\)([A-Z][a-z]{2,}\b)/g, ")\n$1");
 
-  // Sentence end glued to a new capitalized clause ("PM.Join", "fail.Attendance")
-  text = text.replace(/\.([A-Z][a-zA-Z])/g, ".\n$1");
+  // Academic year range glued to text: "2026-27A hardcopy" → "2026-27\nA hardcopy"
+  text = text.replace(/(\b20\d{2}-\d{2})([A-Z][A-Za-z]*\b)/g, "$1\n$2");
+
+  // Sentence end glued to a new capitalized clause ("PM.Join", "fail.Attendance", "well.A student")
+  // while preserving academic degree abbreviations like B.Tech, M.Tech, M.Sc, B.Sc, Ph.D.
+  text = text.replace(/(?<!\b(?:[BM]|Ph))\.([A-Z][a-zA-Z]|A\s+[a-z])/g, ".\n$1");
+
+  // Long '=====' separator lines glued to surrounding text
+  text = text.replace(/([^\n=])(={5,})/g, "$1\n$2").replace(/(={5,})([^\n=])/g, "$1\n$2");
 
   // Signature footer
   text = text.replace(/([^\n])(CDC,?\s*IIT Kharagpur\.?)/gi, "$1\n$2");
@@ -917,20 +1146,46 @@ export function parseNoticeRow(index: number, cells: string[]): PlacementNotice 
   const when = stripHtmlInline(padded[6]);
   const viewHtml = padded[7];
 
-  const titleText = noticeTextFromHtml(extractAttr(noticeHtml, "title"));
-  const innerText = noticeTextFromHtml(noticeHtml);
+  let rawTitle = "";
+  let rawInner = noticeHtml;
+  if (typeof DOMParser !== "undefined" && /<[a-z]/i.test(noticeHtml)) {
+    const frag = new DOMParser().parseFromString(`<!doctype html><body>${noticeHtml}`, "text/html");
+    const titled = frag.body.querySelector("[title]");
+    if (titled) {
+      rawTitle = titled.getAttribute("title") || "";
+    }
+    const anchor = frag.body.querySelector("a");
+    if (anchor) {
+      rawInner = anchor.innerHTML || anchor.textContent || "";
+    } else {
+      rawInner = frag.body.innerHTML || noticeHtml;
+    }
+  } else {
+    rawTitle = extractAttr(noticeHtml, "title");
+  }
+
+  const titleText = noticeTextFromHtml(rawTitle);
+  const innerText = noticeTextFromHtml(rawInner);
   const titleNewlines = (titleText.match(/\n/g) || []).length;
   const innerNewlines = (innerText.match(/\n/g) || []).length;
 
   let bodyText: string;
-  if (titleNewlines > innerNewlines) {
+  if (!titleText) {
+    bodyText = innerText;
+  } else if (!innerText) {
     bodyText = titleText;
+  } else if (titleNewlines > innerNewlines && titleText.length >= innerText.length * 0.75) {
+    bodyText = titleText;
+  } else if (innerNewlines > titleNewlines && innerText.length >= titleText.length * 0.75) {
+    bodyText = innerText;
   } else if (innerText.length > titleText.length) {
     bodyText = innerText;
   } else {
-    bodyText = titleText || innerText;
+    bodyText = titleText;
   }
   bodyText = prettifyNoticeText(bodyText);
+
+  const previewFlat = bodyText.replace(/\s+/g, " ").trim();
 
   // Real CDC Notice.jsp uses TPNotice(year, id) with >Download</a> only when a file exists;
   // also retain NoticeView(id, year) compatibility.
@@ -951,7 +1206,7 @@ export function parseNoticeRow(index: number, cells: string[]): PlacementNotice 
     subject: category || "General",
     company: company || "CDC General",
     notice: bodyText,
-    preview: bodyText.length > 200 ? `${bodyText.slice(0, 200)}...` : bodyText,
+    preview: previewFlat.length > 200 ? `${previewFlat.slice(0, 200)}...` : previewFlat,
     by,
     when,
     has_attachment,

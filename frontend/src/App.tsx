@@ -1188,10 +1188,16 @@ export const App: React.FC = () => {
     },
   };
 
+  const activeRollno =
+    stage === "authenticated"
+      ? erpClient.getSessionState().rollno || profile.rollno
+      : profile.rollno;
+
   const noticesSheetProps = {
     notices,
     companies,
     readIds: readNoticeIds,
+    userRollno: activeRollno,
     externalSearch: noticeCompanyFilter,
     onClearExternalSearch: () => setNoticeCompanyFilter(""),
     onMarkRead: (id: string) => {
@@ -1211,11 +1217,6 @@ export const App: React.FC = () => {
     },
     onOpenAttachment: handleOpenAttachment,
   };
-
-  const activeRollno =
-    stage === "authenticated"
-      ? erpClient.getSessionState().rollno || profile.rollno
-      : profile.rollno;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">

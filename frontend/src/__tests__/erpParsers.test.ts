@@ -6,9 +6,11 @@ import {
   classifyDeadline,
   decideSecurityAnswer,
   doesNoticeMatchCompany,
+  extractKgpRollNumbers,
   formatCtcBreakupText,
   formatCtcDisplay,
   hasErpDownloadLink,
+  isKgpRollNumber,
   noticeTextFromHtml,
   prettifyErpRichText,
   prettifyNoticeText,
@@ -464,5 +466,100 @@ describe("ERP XML & HTML parsers", () => {
     const com = parseComViewHtml(comHtml);
     expect(com["Company"]).toBe("Accenture Japan Ltd");
     expect(com["Website"]).toBe("https://www.accenture.com/jp-ja");
+  });
+
+  it("splits glued shortlist roll numbers, tabular student lists, and PPO student lists cleanly", () => {
+    const wexRaw =
+      "PFB shortlist for WEX\n-23IE1003022EC3903523MA1003922EC3904923MA1000522CS3004722CS3001423EE1004423IE1000823CS1006823MA10075\nCDC";
+    const wexPretty = prettifyNoticeText(wexRaw);
+    expect(wexPretty).toBe(
+      [
+        "PFB shortlist for WEX",
+        "23IE10030",
+        "22EC39035",
+        "23MA10039",
+        "22EC39049",
+        "23MA10005",
+        "22CS30047",
+        "22CS30014",
+        "23EE10044",
+        "23IE10008",
+        "23CS10068",
+        "23MA10075",
+        "CDC",
+      ].join("\n")
+    );
+    expect(extractKgpRollNumbers(wexPretty)).toHaveLength(11);
+    expect(isKgpRollNumber("23IE10030")).toBe(true);
+    expect(isKgpRollNumber("22CE3FP14")).toBe(true);
+    expect(isKgpRollNumber("25EC62R03")).toBe(true);
+    expect(isKgpRollNumber("NOTAROLL1")).toBe(false);
+
+    const edelweiss =
+      "PFB the Shortlist for the further process of Edelweiss:22CS3001422CS3004122CS3006123MA10075\nCDC, IIT Kharagpur";
+    expect(prettifyNoticeText(edelweiss)).toBe(
+      [
+        "PFB the Shortlist for the further process of Edelweiss:",
+        "22CS30014",
+        "22CS30041",
+        "22CS30061",
+        "23MA10075",
+        "CDC, IIT Kharagpur",
+      ].join("\n")
+    );
+
+    const commaRolls = "Shortlisted: 23CS10022, 23CS10028; 23CS10063 | 23EE10009";
+    expect(prettifyNoticeText(commaRolls)).toBe(
+      "Shortlisted:\n23CS10022\n23CS10028\n23CS10063\n23EE10009"
+    );
+
+    const ppoSpaceGlued =
+      "Atlassian has extended the offer to the following student(s):YELLAPU DHEERAJ BABU - 23CS10081 KARAN KUMAR SETHI - 22CS30034 Sumit Kumar - 22CS30056\nThe students are advised to give offer acceptance by 21.07.2026.";
+    expect(prettifyNoticeText(ppoSpaceGlued)).toBe(
+      [
+        "Atlassian has extended the offer to the following student(s):",
+        "YELLAPU DHEERAJ BABU - 23CS10081",
+        "KARAN KUMAR SETHI - 22CS30034",
+        "Sumit Kumar - 22CS30056",
+        "The students are advised to give offer acceptance by 21.07.2026.",
+      ].join("\n")
+    );
+
+    const tableGlued =
+      "Selected students - Sl. No. Name Roll Number1Vatsal Gutgutia 23AE3FP052Abhinav Kumar Choudhary 23AG3000110Himanshu Bisht 25EC62R37";
+    expect(prettifyNoticeText(tableGlued)).toBe(
+      [
+        "Selected students - Sl. No. Name Roll Number",
+        "1. Vatsal Gutgutia 23AE3FP05",
+        "2. Abhinav Kumar Choudhary 23AG30001",
+        "10. Himanshu Bisht 25EC62R37",
+      ].join("\n")
+    );
+  });
+
+  it("handles ERP ViewNotice anchors containing >> and quotes without leaking attributes or splitting degree names", () => {
+    const viewNoticeCell = `<a title='Verify contact details in ERP:Application >> Profile >> Phone/EmailIn case your details aren&apos;t updated, fix them.&lt;/textarea&gt;CDC, IIT Kharagpur' href='javascript:void(0);' onclick='ViewNotice("2026-2027","830");'>Verify contact details in ERP:Application >> Profile >> Phone/Email</a>`;
+    const parsed = parseNoticeRow(1, [
+      "830",
+      "PLACEMENT",
+      "Urgent",
+      "CDC-Registered Contact Details",
+      viewNoticeCell,
+      "CDC",
+      "03-09-2026 16:25",
+      "",
+    ]);
+    expect(parsed.notice).not.toContain("javascript:void(0)");
+    expect(parsed.notice).not.toContain("ViewNotice");
+    expect(parsed.notice).toContain("Application >> Profile >> Phone/Email");
+    expect(parsed.notice).toContain("CDC, IIT Kharagpur");
+    expect(parsed.notice).toContain("Email\nIn case");
+
+    const degreeAndLists =
+      "Venue: Nalanda Classroom ComplexNote: Bring ID. For M.Tech and B.Tech students:1) Carry CV.2) Follow rules.a) Be on time.b) No phones.";
+    const formatted = prettifyNoticeText(degreeAndLists);
+    expect(formatted).toContain("Nalanda Classroom Complex\nNote: Bring ID.");
+    expect(formatted).toContain("M.Tech and B.Tech students:\n1) Carry CV.\n2) Follow rules.");
+    expect(formatted).toContain("rules.\na) Be on time.\nb) No phones.");
   });
 });
