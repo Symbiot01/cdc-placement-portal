@@ -11,6 +11,9 @@ This extension is a local browser bridge so the IIT Kharagpur CDC Placement Port
 **cookies**
 Needed to read and clear ERP session cookies for https://erp.iitkgp.ac.in so the portal can stay signed in, fetch roles/notices/JDs, apply or cancel, and log out. Cookies are used only for that ERP origin and are not sent to any other site.
 
+**alarms**
+Used only as a one-minute retry timer when the user closes all CDC Placement Portal tabs and the initial ERP logout request fails (for example, offline or transient network error). As soon as ERP confirms logout or the user reopens a portal tab, the alarm is cleared. No background polling or data collection occurs.
+
 **Host permission https://erp.iitkgp.ac.in/**
 Needed to send login, OTP, role, notice, JD, apply, and cancel requests only to official ERP. The extension rejects any other host.
 
