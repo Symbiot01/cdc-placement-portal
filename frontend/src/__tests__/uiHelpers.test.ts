@@ -12,6 +12,7 @@ import {
   formatLastSyncedLabel,
   isSafeHttpUrl,
   isUrgentRole,
+  sortAppliedRoles,
 } from "../lib/uiHelpers";
 
 function makeRole(
@@ -286,5 +287,102 @@ describe("loadSwitchedFromMap / saveSwitchedFromMap", () => {
       throw new Error("QuotaExceededError");
     });
     expect(() => saveSwitchedFromMap({ "1_1": 1 })).not.toThrow();
+  });
+});
+
+describe("sortAppliedRoles", () => {
+  const openSoon = makeRole({
+    key: "1_1",
+    n: 1,
+    company: "Zebra",
+    applied: true,
+    is_open: true,
+    seconds_remaining: 3600,
+    applied_cv: 2,
+    ctc: "12",
+    interview_status: "",
+  });
+  const openLater = makeRole({
+    key: "1_2",
+    n: 2,
+    company: "Alpha",
+    applied: true,
+    is_open: true,
+    seconds_remaining: 86400,
+    applied_cv: 1,
+    ctc: "30",
+    interview_status: "Shortlisted",
+  });
+  const closedRecent = makeRole({
+    key: "1_3",
+    n: 3,
+    company: "Beta",
+    applied: true,
+    is_open: false,
+    urgency: "closed",
+    seconds_remaining: -100,
+    applied_cv: 3,
+    ctc: "20",
+    interview_status: "Rejected",
+  });
+  const closedOld = makeRole({
+    key: "1_4",
+    n: 4,
+    company: "Gamma",
+    applied: true,
+    is_open: false,
+    urgency: "closed",
+    seconds_remaining: -10_000,
+    applied_cv: null,
+    ctc: "5",
+    interview_status: "",
+  });
+  const sample = [closedOld, openLater, closedRecent, openSoon];
+
+  it("returns empty for empty/invalid input and does not mutate the source", () => {
+    expect(sortAppliedRoles([], "status")).toEqual([]);
+    const before = sample.map((r) => r.key);
+    sortAppliedRoles(sample, "company");
+    expect(sample.map((r) => r.key)).toEqual(before);
+  });
+
+  it("status: open first, then closing soonest / most recently closed", () => {
+    const sorted = sortAppliedRoles(sample, "status");
+    expect(sorted.map((r) => r.key)).toEqual(["1_1", "1_2", "1_3", "1_4"]);
+  });
+
+  it("deadline: soonest absolute remaining first", () => {
+    const sorted = sortAppliedRoles(sample, "deadline");
+    expect(sorted.map((r) => r.key)).toEqual(["1_4", "1_3", "1_1", "1_2"]);
+  });
+
+  it("ctc_desc: highest INR-equivalent CTC first", () => {
+    const sorted = sortAppliedRoles(sample, "ctc_desc");
+    expect(sorted.map((r) => r.key)).toEqual(["1_2", "1_3", "1_1", "1_4"]);
+  });
+
+  it("company: A–Z by company name", () => {
+    const sorted = sortAppliedRoles(sample, "company");
+    expect(sorted.map((r) => r.company)).toEqual(["Alpha", "Beta", "Gamma", "Zebra"]);
+  });
+
+  it("cv: CV1 → CV2 → CV3 → unknown", () => {
+    const sorted = sortAppliedRoles(sample, "cv");
+    expect(sorted.map((r) => r.key)).toEqual(["1_2", "1_1", "1_3", "1_4"]);
+  });
+
+  it("interview: roles with interview status first, then A–Z status", () => {
+    const sorted = sortAppliedRoles(sample, "interview");
+    expect(sorted.map((r) => r.key)).toEqual(["1_3", "1_2", "1_4", "1_1"]);
+  });
+
+  it("notices: highest notice hit count first", () => {
+    const hits = new Map<string, number>([
+      ["1_4", 5],
+      ["1_1", 2],
+      ["1_2", 0],
+    ]);
+    const sorted = sortAppliedRoles(sample, "notices", hits);
+    expect(sorted.map((r) => r.key)).toEqual(["1_4", "1_1", "1_2", "1_3"]);
   });
 });

@@ -1,5 +1,20 @@
-import { CompanyRole, CvNumber, splitGluedUrl } from "./erpParsers";
+import {
+  CompanyRole,
+  CvNumber,
+  formatCtcDisplay,
+  splitGluedUrl,
+} from "./erpParsers";
 import type { RoleMatchRecommendation } from "./matcherApi";
+
+/** Sort modes for the Applied roles section. */
+export type AppliedSortMode =
+  | "status"
+  | "deadline"
+  | "ctc_desc"
+  | "company"
+  | "cv"
+  | "interview"
+  | "notices";
 
 export interface SmartApplyPlanItem {
   role: CompanyRole;
@@ -154,4 +169,121 @@ export function formatLastSyncedLabel(
   const hh = String(dt.getHours()).padStart(2, "0");
   const mm = String(dt.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+function compareCompanyThenN(a: CompanyRole, b: CompanyRole): number {
+  const byCompany = a.company.localeCompare(b.company);
+  if (byCompany !== 0) return byCompany;
+  return a.n - b.n;
+}
+
+function compareOpenFirst(a: CompanyRole, b: CompanyRole): number {
+  if (a.is_open !== b.is_open) return a.is_open ? -1 : 1;
+  return 0;
+}
+
+function compareDeadlineSmart(a: CompanyRole, b: CompanyRole): number {
+  const openFirst = compareOpenFirst(a, b);
+  if (openFirst !== 0) return openFirst;
+
+  if (a.is_open) {
+    const sa = a.seconds_remaining ?? Number.POSITIVE_INFINITY;
+    const sb = b.seconds_remaining ?? Number.POSITIVE_INFINITY;
+    if (sa !== sb) return sa - sb;
+  } else {
+    const sa = a.seconds_remaining ?? Number.NEGATIVE_INFINITY;
+    const sb = b.seconds_remaining ?? Number.NEGATIVE_INFINITY;
+    // Most recently closed first (larger / less-negative remaining).
+    if (sa !== sb) return sb - sa;
+  }
+  return a.n - b.n;
+}
+
+function compareDeadlineSoonest(a: CompanyRole, b: CompanyRole): number {
+  const sa = a.seconds_remaining ?? Number.POSITIVE_INFINITY;
+  const sb = b.seconds_remaining ?? Number.POSITIVE_INFINITY;
+  if (sa !== sb) return sa - sb;
+  return compareCompanyThenN(a, b);
+}
+
+function compareCtcDesc(a: CompanyRole, b: CompanyRole): number {
+  const ca = formatCtcDisplay(a.ctc, a.currency).inrSortValue;
+  const cb = formatCtcDisplay(b.ctc, b.currency).inrSortValue;
+  if (cb !== ca) return cb - ca;
+  return compareDeadlineSoonest(a, b);
+}
+
+function compareAppliedCv(a: CompanyRole, b: CompanyRole): number {
+  const ca = a.applied_cv === 1 || a.applied_cv === 2 || a.applied_cv === 3 ? a.applied_cv : 99;
+  const cb = b.applied_cv === 1 || b.applied_cv === 2 || b.applied_cv === 3 ? b.applied_cv : 99;
+  if (ca !== cb) return ca - cb;
+  return compareCompanyThenN(a, b);
+}
+
+function compareInterviewStatus(a: CompanyRole, b: CompanyRole): number {
+  const hasA = Boolean(a.interview_status && a.interview_status.trim());
+  const hasB = Boolean(b.interview_status && b.interview_status.trim());
+  if (hasA !== hasB) return hasA ? -1 : 1;
+  if (hasA && hasB) {
+    const byStatus = a.interview_status.localeCompare(b.interview_status);
+    if (byStatus !== 0) return byStatus;
+  }
+  return compareCompanyThenN(a, b);
+}
+
+function compareNoticeHits(
+  a: CompanyRole,
+  b: CompanyRole,
+  noticeHitsByKey?: ReadonlyMap<string, number> | Record<string, number>
+): number {
+  const hitOf = (key: string): number => {
+    if (!noticeHitsByKey) return 0;
+    if (noticeHitsByKey instanceof Map) return noticeHitsByKey.get(key) || 0;
+    return Object.prototype.hasOwnProperty.call(noticeHitsByKey, key)
+      ? (noticeHitsByKey as Record<string, number>)[key] || 0
+      : 0;
+  };
+  const ha = hitOf(a.key);
+  const hb = hitOf(b.key);
+  if (hb !== ha) return hb - ha;
+  return compareCompanyThenN(a, b);
+}
+
+/**
+ * Sorts applied roles by a chosen logical mode without mutating the input.
+ * `status` preserves the portal default: still-open/changeable first, then
+ * closing soonest / most recently closed.
+ */
+export function sortAppliedRoles(
+  roles: CompanyRole[],
+  mode: AppliedSortMode,
+  noticeHitsByKey?: ReadonlyMap<string, number> | Record<string, number>
+): CompanyRole[] {
+  if (!Array.isArray(roles) || roles.length === 0) return [];
+  const copy = [...roles];
+  switch (mode) {
+    case "deadline":
+      copy.sort(compareDeadlineSoonest);
+      break;
+    case "ctc_desc":
+      copy.sort(compareCtcDesc);
+      break;
+    case "company":
+      copy.sort(compareCompanyThenN);
+      break;
+    case "cv":
+      copy.sort(compareAppliedCv);
+      break;
+    case "interview":
+      copy.sort(compareInterviewStatus);
+      break;
+    case "notices":
+      copy.sort((a, b) => compareNoticeHits(a, b, noticeHitsByKey));
+      break;
+    case "status":
+    default:
+      copy.sort(compareDeadlineSmart);
+      break;
+  }
+  return copy;
 }

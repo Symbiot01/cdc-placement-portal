@@ -25,6 +25,10 @@ import {
 } from "../lib/erpParsers";
 import type { ErpAttachmentRequest } from "../lib/erpBridge";
 import type { CvDiffSummary, RoleMatchRecommendation } from "../lib/matcherApi";
+import {
+  type AppliedSortMode,
+  sortAppliedRoles,
+} from "../lib/uiHelpers";
 
 type OpenSortMode = "deadline" | "ctc_desc" | "company";
 
@@ -90,6 +94,7 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
 }) => {
   const [search, setSearch] = useState("");
   const [sortMode, setSortMode] = useState<OpenSortMode>("deadline");
+  const [appliedSort, setAppliedSort] = useState<AppliedSortMode>("status");
   const [onlyDocs, setOnlyDocs] = useState(false);
   const [onlyUrgent, setOnlyUrgent] = useState(false);
   const [closedExpanded, setClosedExpanded] = useState(false);
@@ -129,7 +134,7 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
     });
   }, [companies, search, onlyDocs, onlyUrgent]);
 
-  const { unapplied_open: rawOpen, applied, unapplied_closed } = useMemo(
+  const { unapplied_open: rawOpen, applied: rawApplied, unapplied_closed } = useMemo(
     () => categorizeCompanies(filtered),
     [filtered]
   );
@@ -162,6 +167,11 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
     }
     return map;
   }, [companies, notices]);
+
+  const applied = useMemo(
+    () => sortAppliedRoles(rawApplied, appliedSort, noticeCountsByRoleKey),
+    [rawApplied, appliedSort, noticeCountsByRoleKey]
+  );
 
   const openKeys = unapplied_open.map((r) => r.key);
   const selectedOpenCount = openKeys.filter((k) => selectedKeys.has(k)).length;
@@ -655,11 +665,32 @@ export const RolesSheet: React.FC<RolesSheetProps> = ({
       )}
 
       {/* Section 2: Applied */}
-      <div className="sticky top-0 z-10 flex items-center justify-between border-y border-slate-200 bg-emerald-50/95 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-emerald-900 uppercase backdrop-blur-[2px]">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-y border-slate-200 bg-emerald-50/95 px-3 py-1.5 text-[11px] font-extrabold tracking-wider text-emerald-900 uppercase backdrop-blur-[2px]">
         <span>Applied ({applied.length})</span>
-        <span className="hidden text-[10px] font-medium normal-case text-slate-500 sm:inline">
-          Switch CV or Undo while deadline is open
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="hidden text-[10px] font-medium normal-case text-slate-500 sm:inline">
+            Switch CV or Undo while deadline is open
+          </span>
+          {rawApplied.length > 1 && (
+            <div className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-semibold normal-case tracking-normal text-slate-600">
+              <ArrowUpDown className="h-3 w-3 text-slate-400" />
+              <select
+                value={appliedSort}
+                onChange={(e) => setAppliedSort(e.target.value as AppliedSortMode)}
+                aria-label="Sort applied roles"
+                className="cursor-pointer bg-transparent py-0.5 text-[11px] font-semibold text-slate-700 focus:outline-none"
+              >
+                <option value="status">Open first · closing soon</option>
+                <option value="deadline">Closing soonest</option>
+                <option value="ctc_desc">Highest CTC</option>
+                <option value="company">Company A–Z</option>
+                <option value="cv">Submitted CV</option>
+                <option value="interview">Interview status</option>
+                <option value="notices">Most notices</option>
+              </select>
+            </div>
+          )}
+        </div>
       </div>
 
       {applied.length > 0 ? (
